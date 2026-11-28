@@ -1,7 +1,14 @@
 
 import streamlit as st
+import requests
+import re
+
 from supabase import create_client
 from datetime import datetime, timezone
+
+# ==========================================
+# UYGULAMA AYARLARI
+# ==========================================
 
 st.set_page_config(
     page_title="Akademik Kitaplığım",
@@ -18,6 +25,7 @@ st.title("📚 Akademik Kitaplığım")
 try:
     url = st.secrets["SUPABASE_URL"]
     key = st.secrets["SUPABASE_PUBLISHABLE_KEY"]
+
 except (KeyError, FileNotFoundError):
     st.error("Supabase bağlantısı yapılandırılmadı.")
     st.stop()
@@ -65,20 +73,16 @@ if not st.session_state.logged_in:
             })
 
             if response.user and response.session:
-
                 st.session_state.logged_in = True
                 st.rerun()
 
             else:
-
                 st.error("Giriş yapılamadı.")
 
         except Exception as e:
-
             st.error(
                 f"Giriş hatası: {type(e).__name__}"
             )
-
             st.code(str(e))
 
     st.stop()
@@ -112,7 +116,7 @@ except Exception:
     st.stop()
 
 # ==========================================
-# YARDIMCI FONKSİYONLAR
+# GENEL YARDIMCI FONKSİYONLAR
 # ==========================================
 
 def temizle(value):
@@ -134,6 +138,118 @@ def turkce_normalize(value):
         .casefold()
     )
 
+
+# ==========================================
+# ISBN FONKSİYONLARI
+# ==========================================
+
+def isbn_temizle(isbn):
+
+    return re.sub(
+        r"[\s-]+",
+        "",
+        temizle(isbn)
+    ).upper()
+
+
+def isbn_gecerli_mi(isbn):
+
+    isbn = isbn_temizle(isbn)
+
+    if len(isbn) == 10:
+
+        if not isbn[:9].isdigit():
+            return False
+
+        if not (
+            isbn[-1].isdigit()
+            or isbn[-1] == "X"
+        ):
+            return False
+
+        toplam = 0
+
+        for i, karakter in enumerate(isbn):
+
+            rakam = (
+                10 if karakter == "X"
+                else int(karakter)
+            )
+
+            toplam += (10 - i) * rakam
+
+        return toplam % 11 == 0
+
+    elif len(isbn) == 13:
+
+        if not isbn.isdigit():
+            return False
+
+        if not isbn.startswith(("978", "979")):
+            return False
+
+        toplam = sum(
+            int(rakam) * (1 if i % 2 == 0 else 3)
+            for i, rakam in enumerate(isbn)
+        )
+
+        return toplam % 10 == 0
+
+    return False
+
+
+def isbn13_donustur(isbn):
+
+    isbn = isbn_temizle(isbn)
+
+    if not isbn_gecerli_mi(isbn):
+        return None
+
+    if len(isbn) == 13:
+        return isbn
+
+    temel = "978" + isbn[:9]
+
+    toplam = sum(
+        int(rakam) * (1 if i % 2 == 0 else 3)
+        for i, rakam in enumerate(temel)
+    )
+
+    kontrol = (10 - toplam % 10) % 10
+
+    return temel + str(kontrol)
+
+
+def isbn10_donustur(isbn):
+
+    isbn = isbn_temizle(isbn)
+
+    if not isbn_gecerli_mi(isbn):
+        return None
+
+    if len(isbn) == 10:
+        return isbn
+
+    if not isbn.startswith("978"):
+        return None
+
+    temel = isbn[3:12]
+
+    toplam = sum(
+        (10 - i) * int(rakam)
+        for i, rakam in enumerate(temel)
+    )
+
+    kontrol = (11 - toplam % 11) % 11
+
+    son = "X" if kontrol == 10 else str(kontrol)
+
+    return temel + son
+
+
+# ==========================================
+# VERİTABANI FONKSİYONLARI
+# ==========================================
 
 def kitaplari_getir():
 
@@ -223,6 +339,220 @@ def kitap_etiketi(kitap):
 
     return " — ".join(parcalar)
 
+
+def isbn_eslesmeleri(isbn, haric_id=None):
+
+    hedef = isbn13_donustur(isbn)
+
+    if not hedef:
+        return []
+
+    eslesmeler = []
+
+    for kitap in kitaplari_getir():
+
+        if kitap.get("id") == haric_id:
+            continue
+
+        mevcut_isbn = isbn13_donustur(
+            kitap.get("isbn")
+        )
+
+        if mevcut_isbn == hedef:
+            eslesmeler.append(kitap)
+
+    return eslesmeler
+
+
+# ==========================================
+# OPEN LIBRARY API
+# ==========================================
+
+OPEN_LIBRARY = "https://openlibrary.org"
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def open_library_json(path):
+
+    if not path.startswith("/"):
+        raise ValueError("Geçersiz API yolu.")
+
+    response = requests.get(
+        OPEN_LIBRARY + path,
+        timeout=15,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "AkademikKitapligim/3.0"
+        }
+    )
+
+    if response.status_code == 404:
+        return None
+
+    response.raise_for_status()
+
+    return response.json()
+
+
+def open_library_yazar(yazar_key):
+
+    if not re.fullmatch(
+        r"/authors/OL\d+A",
+        temizle(yazar_key)
+    ):
+        return ""
+
+    veri = open_library_json(
+        yazar_key + ".json"
+    )
+
+    if not veri:
+        return ""
+
+    return temizle(
+        veri.get("name")
+        or veri.get("personal_name")
+    )
+
+
+def yayin_yili_bul(tarih):
+
+    eslesme = re.search(
+        r"\b(?:1[0-9]{3}|20[0-9]{2}|21[0-9]{2}|2200)\b",
+        temizle(tarih)
+    )
+
+    if eslesme:
+        return int(eslesme.group())
+
+    return None
+
+
+def open_library_isbn_sorgula(isbn):
+
+    isbn = isbn_temizle(isbn)
+
+    if not isbn_gecerli_mi(isbn):
+        raise ValueError("ISBN numarası geçersiz.")
+
+    adaylar = list(dict.fromkeys(
+        aday
+        for aday in [
+            isbn,
+            isbn13_donustur(isbn),
+            isbn10_donustur(isbn)
+        ]
+        if aday
+    ))
+
+    veri = None
+
+    for aday in adaylar:
+
+        veri = open_library_json(
+            f"/isbn/{aday}.json"
+        )
+
+        if veri:
+            break
+
+    if not veri:
+        return None
+
+    # Dönen kaydın ISBN eşleşmesini kontrol et
+
+    hedef = isbn13_donustur(isbn)
+
+    kaynak_isbnler = (
+        (veri.get("isbn_10") or [])
+        + (veri.get("isbn_13") or [])
+    )
+
+    if not any(
+        isbn13_donustur(numara) == hedef
+        for numara in kaynak_isbnler
+    ):
+        raise ValueError(
+            "Kaynak kaydının ISBN eşleşmesi doğrulanamadı."
+        )
+
+    # Yazar adlarını getir
+
+    yazarlar = []
+    yazar_uyarisi = False
+
+    for yazar in veri.get("authors") or []:
+
+        yazar_key = yazar.get("key")
+
+        if not yazar_key:
+            yazar_uyarisi = True
+            continue
+
+        try:
+
+            ad = open_library_yazar(yazar_key)
+
+            if ad and ad not in yazarlar:
+                yazarlar.append(ad)
+
+            elif not ad:
+                yazar_uyarisi = True
+
+        except (
+            requests.RequestException,
+            ValueError
+        ):
+            yazar_uyarisi = True
+
+    # Yayınevi ve yayın yeri
+
+    yayinevleri = [
+        temizle(x)
+        for x in veri.get("publishers") or []
+        if temizle(x)
+    ]
+
+    yayin_yerleri = [
+        temizle(x)
+        for x in veri.get("publish_places") or []
+        if temizle(x)
+    ]
+
+    # Bibliyografik sonuç
+
+    return {
+        "isbn": isbn,
+        "baslik": temizle(
+            veri.get("full_title")
+            or veri.get("title")
+        ),
+        "yazar": ", ".join(yazarlar),
+        "yayinevi": (
+            yayinevleri[0]
+            if yayinevleri else ""
+        ),
+        "yayin_yeri": (
+            yayin_yerleri[0]
+            if yayin_yerleri else ""
+        ),
+        "yayin_yili": yayin_yili_bul(
+            veri.get("publish_date")
+        ),
+        "baski": temizle(
+            veri.get("edition_name")
+        ),
+        "yayin_turu": "Kitap",
+        "sayfa_sayisi": veri.get(
+            "number_of_pages"
+        ),
+        "alternatif_yayinevleri": yayinevleri,
+        "yazar_uyarisi": yazar_uyarisi,
+        "kaynak_key": veri.get("key"),
+        "kaynak_tarih": veri.get("publish_date")
+    }
+
+
 # ==========================================
 # KİTAP EKLEME VE DÜZENLEME FORMU
 # ==========================================
@@ -249,55 +579,56 @@ def kitap_formu(kitap=None):
     form_key = (
         f"edit_{kitap['id']}"
         if duzenleme
-        else "add_book"
+        else f"add_book_{st.session_state.get('form_version', 0)}"
     )
 
-    with st.form(
-        form_key,
-        clear_on_submit=False
-    ):
+    def metin_alani(etiket, alan):
 
-        baslik = st.text_input(
+        return st.text_input(
+            etiket,
+            value=temizle(kitap.get(alan)),
+            key=f"{form_key}_{alan}"
+        )
+
+    def uzun_metin(etiket, alan, yukseklik):
+
+        return st.text_area(
+            etiket,
+            value=temizle(kitap.get(alan)),
+            height=yukseklik,
+            key=f"{form_key}_{alan}"
+        )
+
+    with st.form(form_key):
+
+        baslik = metin_alani(
             "Kitap / yayın başlığı *",
-            value=temizle(
-                kitap.get("baslik")
-            )
+            "baslik"
         )
 
-        yazar = st.text_input(
+        yazar = metin_alani(
             "Yazar",
-            value=temizle(
-                kitap.get("yazar")
-            )
+            "yazar"
         )
 
-        isbn = st.text_input(
+        isbn = metin_alani(
             "ISBN",
-            value=temizle(
-                kitap.get("isbn")
-            )
+            "isbn"
         )
 
-        yayin_turu = st.text_input(
+        yayin_turu = metin_alani(
             "Yayın türü",
-            value=temizle(
-                kitap.get("yayin_turu")
-            ),
-            placeholder="Kitap, dergi, makale vb."
+            "yayin_turu"
         )
 
-        yayinevi = st.text_input(
+        yayinevi = metin_alani(
             "Yayınevi",
-            value=temizle(
-                kitap.get("yayinevi")
-            )
+            "yayinevi"
         )
 
-        yayin_yeri = st.text_input(
+        yayin_yeri = metin_alani(
             "Yayın yeri",
-            value=temizle(
-                kitap.get("yayin_yeri")
-            )
+            "yayin_yeri"
         )
 
         yayin_yili = st.number_input(
@@ -307,99 +638,83 @@ def kitap_formu(kitap=None):
             value=int(
                 kitap.get("yayin_yili") or 0
             ),
-            step=1
+            step=1,
+            key=f"{form_key}_yayin_yili"
         )
 
-        baski = st.text_input(
+        baski = metin_alani(
             "Baskı",
-            value=temizle(
-                kitap.get("baski")
-            )
+            "baski"
         )
 
-        cilt = st.text_input(
+        cilt = metin_alani(
             "Cilt",
-            value=temizle(
-                kitap.get("cilt")
-            )
+            "cilt"
         )
 
-        sayi = st.text_input(
+        sayi = metin_alani(
             "Sayı",
-            value=temizle(
-                kitap.get("sayi")
-            )
+            "sayi"
         )
 
-        raf_no = st.text_input(
+        raf_no = metin_alani(
             "Raf numarası",
-            value=temizle(
-                kitap.get("raf_no")
-            )
+            "raf_no"
         )
 
         durum = st.selectbox(
             "Durum",
             durumlar,
-            index=durumlar.index(
-                mevcut_durum
-            )
+            index=durumlar.index(mevcut_durum),
+            key=f"{form_key}_durum"
         )
 
         with st.expander(
             "Diğer bibliyografik bilgiler"
         ):
 
-            doi = st.text_input(
+            doi = metin_alani(
                 "DOI",
-                value=temizle(
-                    kitap.get("doi")
-                )
+                "doi"
             )
 
-            kaynak_yayin = st.text_input(
+            kaynak_yayin = metin_alani(
                 "Kaynak yayın",
-                value=temizle(
-                    kitap.get("kaynak_yayin")
-                )
+                "kaynak_yayin"
             )
 
-            sayfa_araligi = st.text_input(
+            sayfa_araligi = metin_alani(
                 "Sayfa aralığı",
-                value=temizle(
-                    kitap.get("sayfa_araligi")
-                )
+                "sayfa_araligi"
             )
 
-        icindekiler = st.text_area(
+        icindekiler = uzun_metin(
             "İçindekiler",
-            value=temizle(
-                kitap.get("icindekiler")
-            ),
-            height=250
+            "icindekiler",
+            250
         )
 
-        sozcuk_dizini = st.text_area(
+        sozcuk_dizini = uzun_metin(
             "Sözcük dizini",
-            value=temizle(
-                kitap.get("sozcuk_dizini")
-            ),
-            height=150
+            "sozcuk_dizini",
+            150
         )
 
-        anahtar_kelimeler = st.text_input(
+        anahtar_kelimeler = metin_alani(
             "Anahtar kelimeler",
-            value=temizle(
-                kitap.get("anahtar_kelimeler")
-            )
+            "anahtar_kelimeler"
         )
 
-        notlar = st.text_area(
+        notlar = uzun_metin(
             "Kişisel notlar",
-            value=temizle(
-                kitap.get("notlar")
-            ),
-            height=120
+            "notlar",
+            120
+        )
+
+        isbn_onay = st.checkbox(
+            "Aynı ISBN ile başka kayıt varsa "
+            "yine de kaydet.",
+            key=f"{form_key}_isbn_onay"
         )
 
         submitted = st.form_submit_button(
@@ -420,6 +735,68 @@ def kitap_formu(kitap=None):
 
         return
 
+    isbn = isbn_temizle(isbn)
+
+    # ISBN zorunlu değildir.
+    # Eski kayıtlardaki mevcut hatalı ISBN'ler
+    # başka alanlar düzenlenirken korunabilir.
+
+    eski_isbn = isbn_temizle(
+        kitap.get("isbn")
+    )
+
+    isbn_degisti = (
+        not duzenleme
+        or isbn != eski_isbn
+    )
+
+    if isbn and isbn_degisti:
+
+        if not isbn_gecerli_mi(isbn):
+
+            st.warning(
+                "ISBN numarası geçersiz. "
+                "Numarayı kontrol edin veya "
+                "ISBN alanını boş bırakın."
+            )
+
+            return
+
+        try:
+
+            eslesmeler = isbn_eslesmeleri(
+                isbn,
+                kitap.get("id")
+            )
+
+        except Exception:
+
+            st.error(
+                "ISBN eşleşme kontrolü yapılamadı."
+            )
+
+            return
+
+        if eslesmeler and not isbn_onay:
+
+            st.warning(
+                "Bu ISBN ile kitaplığınızda "
+                "başka yayın kaydı bulunuyor."
+            )
+
+            for eslesen in eslesmeler:
+                st.write(
+                    kitap_etiketi(eslesen)
+                )
+
+            st.info(
+                "Farklı bir nüsha kaydediyorsanız "
+                "onay kutusunu işaretleyip "
+                "tekrar kaydedebilirsiniz."
+            )
+
+            return
+
     veri = {
         "baslik": baslik.strip(),
         "yazar": bos_ise_null(yazar),
@@ -427,7 +804,10 @@ def kitap_formu(kitap=None):
         "yayin_turu": bos_ise_null(yayin_turu),
         "yayinevi": bos_ise_null(yayinevi),
         "yayin_yeri": bos_ise_null(yayin_yeri),
-        "yayin_yili": int(yayin_yili) if yayin_yili else None,
+        "yayin_yili": (
+            int(yayin_yili)
+            if yayin_yili else None
+        ),
         "baski": bos_ise_null(baski),
         "cilt": bos_ise_null(cilt),
         "sayi": bos_ise_null(sayi),
@@ -439,19 +819,43 @@ def kitap_formu(kitap=None):
         "icindekiler": bos_ise_null(icindekiler),
         "sozcuk_dizini": bos_ise_null(sozcuk_dizini),
         "anahtar_kelimeler": bos_ise_null(anahtar_kelimeler),
-        "notlar": bos_ise_null(notlar),
-        "guncellenme_tarihi": datetime.now(
-            timezone.utc
-        ).isoformat()
+        "notlar": bos_ise_null(notlar)
     }
 
     try:
 
         if duzenleme:
 
+            # Yalnızca değişen alanları güncelle
+
+            degisen_veri = {
+                alan: deger
+                for alan, deger in veri.items()
+                if temizle(deger) != temizle(
+                    kitap.get(alan)
+                )
+            }
+
+            if not isbn_degisti:
+                degisen_veri.pop("isbn", None)
+
+            if not degisen_veri:
+
+                st.info(
+                    "Değiştirilen bilgi bulunmuyor."
+                )
+
+                return
+
+            degisen_veri["guncellenme_tarihi"] = (
+                datetime.now(
+                    timezone.utc
+                ).isoformat()
+            )
+
             result = (
                 sb.table("kitaplar")
-                .update(veri)
+                .update(degisen_veri)
                 .eq("id", kitap["id"])
                 .eq("kullanici_id", user_id)
                 .execute()
@@ -473,6 +877,12 @@ def kitap_formu(kitap=None):
 
             veri["kullanici_id"] = user_id
 
+            veri["guncellenme_tarihi"] = (
+                datetime.now(
+                    timezone.utc
+                ).isoformat()
+            )
+
             result = (
                 sb.table("kitaplar")
                 .insert(veri)
@@ -487,9 +897,22 @@ def kitap_formu(kitap=None):
 
                 return
 
-            st.success(
+            st.session_state.pop(
+                "isbn_kunye",
+                None
+            )
+
+            st.session_state.form_version = (
+                st.session_state.get(
+                    "form_version", 0
+                ) + 1
+            )
+
+            st.session_state.kayit_mesaji = (
                 "Kitap başarıyla kaydedildi."
             )
+
+            st.rerun()
 
     except Exception as e:
 
@@ -498,6 +921,7 @@ def kitap_formu(kitap=None):
         )
 
         st.code(str(e))
+
 
 # ==========================================
 # SOL MENÜ
@@ -521,17 +945,16 @@ with st.sidebar:
     if st.button("Çıkış yap"):
 
         try:
-
             sb.auth.sign_out()
 
         finally:
-
             st.session_state.clear()
             st.rerun()
 
     st.caption(
-        "Akademik Kitaplığım — Sürüm 2.1"
+        "Akademik Kitaplığım — Sürüm 3.0"
     )
+
 
 # ==========================================
 # KİTAP ARAMA
@@ -645,17 +1068,216 @@ if page == "Kitap ara":
                         key=f"{alan}_{b['id']}"
                     )
 
+
 # ==========================================
-# KİTAP EKLEME
+# KİTAP EKLEME VE ISBN SORGULAMA
 # ==========================================
 
 elif page == "Kitap ekle":
 
-    st.subheader(
-        "Yeni yayın ekle"
+    st.subheader("Yeni yayın ekle")
+
+    if "kayit_mesaji" in st.session_state:
+
+        st.success(
+            st.session_state.pop("kayit_mesaji")
+        )
+
+    st.markdown("### ISBN ile otomatik künye")
+
+    st.caption(
+        "ISBN-10 veya ISBN-13 numarasını girerek "
+        "Open Library üzerinden künye getirebilirsiniz."
     )
 
-    kitap_formu()
+    sorgu_isbn = st.text_input(
+        "Sorgulanacak ISBN",
+        placeholder="Örn. 9786050918120",
+        key="isbn_sorgu"
+    )
+
+    if st.button(
+        "🔍 Künye getir",
+        use_container_width=True
+    ):
+
+        temiz_isbn = isbn_temizle(
+            sorgu_isbn
+        )
+
+        if not isbn_gecerli_mi(
+            temiz_isbn
+        ):
+
+            st.warning(
+                "Geçerli bir ISBN-10 veya "
+                "ISBN-13 numarası girin."
+            )
+
+        else:
+
+            try:
+
+                with st.spinner(
+                    "Bibliyografik bilgiler aranıyor..."
+                ):
+
+                    sonuc = open_library_isbn_sorgula(
+                        temiz_isbn
+                    )
+
+                if sonuc:
+
+                    st.session_state.isbn_kunye = sonuc
+
+                    st.session_state.form_version = (
+                        st.session_state.get(
+                            "form_version", 0
+                        ) + 1
+                    )
+
+                else:
+
+                    st.warning(
+                        "Open Library'de bu ISBN "
+                        "ile eşleşen yayın bulunamadı. "
+                        "Manuel kayıt yapabilirsiniz."
+                    )
+
+            except requests.Timeout:
+
+                st.error(
+                    "Open Library yanıt vermedi. "
+                    "Daha sonra tekrar deneyin."
+                )
+
+            except requests.RequestException:
+
+                st.error(
+                    "Open Library bağlantı hatası. "
+                    "Manuel kayıt yapabilirsiniz."
+                )
+
+            except ValueError as e:
+
+                st.warning(str(e))
+
+    if st.button(
+        "Formu temizle / Manuel kayıt"
+    ):
+
+        st.session_state.pop(
+            "isbn_kunye",
+            None
+        )
+
+        st.session_state.form_version = (
+            st.session_state.get(
+                "form_version", 0
+            ) + 1
+        )
+
+        st.rerun()
+
+    kunye = st.session_state.get(
+        "isbn_kunye"
+    )
+
+    if kunye:
+
+        st.success(
+            "Open Library künyesi forma aktarıldı."
+        )
+
+        st.warning(
+            "Yazar, yayınevi, Türkçe karakterler, "
+            "baskı ve yayın yılı bilgilerini "
+            "elinizdeki kitapla karşılaştırın."
+        )
+
+        if isbn_temizle(sorgu_isbn) != kunye["isbn"]:
+
+            st.info(
+                "Formda önceki başarılı sorgunun "
+                "künyesi bulunuyor."
+            )
+
+        if kunye.get("yazar_uyarisi"):
+
+            st.warning(
+                "Bazı yazar bilgileri getirilemedi."
+            )
+
+        if kunye.get("sayfa_sayisi"):
+
+            st.caption(
+                "Kaynakta belirtilen sayfa sayısı: "
+                f"{kunye['sayfa_sayisi']}"
+            )
+
+        if kunye.get("kaynak_tarih"):
+
+            st.caption(
+                "Kaynakta belirtilen yayın tarihi: "
+                f"{kunye['kaynak_tarih']}"
+            )
+
+        yayinevleri = kunye.get(
+            "alternatif_yayinevleri"
+        ) or []
+
+        if len(yayinevleri) > 1:
+
+            st.caption(
+                "Kaynakta yer alan yayınevi adları: "
+                + " / ".join(yayinevleri)
+            )
+
+        kaynak_key = kunye.get(
+            "kaynak_key"
+        )
+
+        if re.fullmatch(
+            r"/books/OL\d+M",
+            temizle(kaynak_key)
+        ):
+
+            st.markdown(
+                "[Open Library kaynak kaydını aç]"
+                f"({OPEN_LIBRARY}{kaynak_key})"
+            )
+
+        try:
+
+            eslesmeler = isbn_eslesmeleri(
+                kunye["isbn"]
+            )
+
+            if eslesmeler:
+
+                st.warning(
+                    "Bu ISBN kitaplığınızda "
+                    "zaten bulunuyor."
+                )
+
+                for eslesen in eslesmeler:
+
+                    st.write(
+                        kitap_etiketi(eslesen)
+                    )
+
+        except Exception:
+
+            st.warning(
+                "Mevcut ISBN kayıtları kontrol edilemedi."
+            )
+
+    st.divider()
+
+    st.markdown("### Bibliyografik bilgiler")
+
+    kitap_formu(kunye)
+
 
 # ==========================================
 # KİTAP DÜZENLEME
