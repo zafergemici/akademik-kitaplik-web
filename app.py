@@ -382,7 +382,7 @@ def open_library_json(path):
         timeout=15,
         headers={
             "Accept": "application/json",
-            "User-Agent": "AkademikKitapligim/3.0"
+            "User-Agent": "AkademikKitapligim/3.1"
         }
     )
 
@@ -908,6 +908,8 @@ def kitap_formu(kitap=None):
                 ) + 1
             )
 
+            st.session_state.isbn_sorgu_temizle = True
+
             st.session_state.kayit_mesaji = (
                 "Kitap başarıyla kaydedildi."
             )
@@ -936,7 +938,8 @@ with st.sidebar:
         [
             "Kitap ara",
             "Kitap ekle",
-            "Kitap düzenle"
+            "Kitap düzenle",
+            "Kitap sil"
         ]
     )
 
@@ -952,7 +955,7 @@ with st.sidebar:
             st.rerun()
 
     st.caption(
-        "Akademik Kitaplığım — Sürüm 3.0"
+        "Akademik Kitaplığım — Sürüm 3.1"
     )
 
 
@@ -1090,6 +1093,9 @@ elif page == "Kitap ekle":
         "Open Library üzerinden künye getirebilirsiniz."
     )
 
+    if st.session_state.pop("isbn_sorgu_temizle", False):
+        st.session_state["isbn_sorgu"] = ""
+
     sorgu_isbn = st.text_input(
         "Sorgulanacak ISBN",
         placeholder="Örn. 9786050918120",
@@ -1165,6 +1171,8 @@ elif page == "Kitap ekle":
     if st.button(
         "Formu temizle / Manuel kayıt"
     ):
+
+        st.session_state.isbn_sorgu_temizle = True
 
         st.session_state.pop(
             "isbn_kunye",
@@ -1354,3 +1362,115 @@ elif page == "Kitap düzenle":
     kitap_formu(
         kitap_sozlugu[secilen_id]
     )
+
+
+# ==========================================
+# KİTAP SİLME
+# ==========================================
+
+elif page == "Kitap sil":
+    st.subheader("Mevcut yayını sil")
+
+    mesaj = st.session_state.pop("silme_mesaji", None)
+    if mesaj:
+        st.success(mesaj)
+
+    st.warning(
+        "Silme işlemi kalıcıdır. Okunup koleksiyondan çıkarılan "
+        "yayınlar için silmek yerine 'Tarandı ve ihraç edildi' "
+        "durumunu kullanabilirsiniz."
+    )
+    query = st.text_input(
+        "Silinecek yayını ara",
+        placeholder="Kitap adı, yazar, ISBN veya Excel sıra numarası",
+        key="silme_sorgu"
+    )
+    if not query.strip():
+        st.info("Silmek istediğiniz yayını arayın.")
+        st.stop()
+
+    try:
+        kitaplar = kitap_filtrele(
+            kitaplari_getir(), query,
+            ["baslik", "yazar", "isbn", "yayinevi", "excel_sira_no"]
+        )
+    except Exception:
+        st.error("Yayınlar okunamadı. Silme işlemi yapılmadı.")
+        st.stop()
+
+    if not kitaplar:
+        st.info("Aramanıza uygun yayın bulunamadı.")
+        st.stop()
+
+    st.write(f"**{len(kitaplar)} yayın bulundu.**")
+    kitap_sozlugu = {b["id"]: b for b in kitaplar}
+    secilen_id = st.selectbox(
+        "Silinecek yayını seçin",
+        options=list(kitap_sozlugu),
+        index=None,
+        placeholder="Bir yayın seçin",
+        format_func=lambda x: kitap_etiketi(kitap_sozlugu[x]),
+        key="silme_secim"
+    )
+    if secilen_id is None:
+        st.stop()
+
+    kitap = kitap_sozlugu[secilen_id]
+    st.markdown("### Silinecek kayıt")
+    for etiket, alan in {
+        "Başlık": "baslik", "Yazar": "yazar", "ISBN": "isbn",
+        "Yayın türü": "yayin_turu", "Yayınevi": "yayinevi",
+        "Yayın yeri": "yayin_yeri", "Yayın yılı": "yayin_yili",
+        "Baskı": "baski", "Cilt": "cilt", "Sayı": "sayi",
+        "Raf": "raf_no", "Durum": "durum", "DOI": "doi",
+        "Kaynak yayın": "kaynak_yayin", "Sayfa aralığı": "sayfa_araligi",
+        "Excel sıra numarası": "excel_sira_no", "Kayıt kimliği": "id"
+    }.items():
+        st.write(f"**{etiket}:** {temizle(kitap.get(alan)) or '—'}")
+
+    with st.expander("İçindekiler ve diğer metinler"):
+        for etiket, alan in [
+            ("İçindekiler", "icindekiler"), ("Sözcük dizini", "sozcuk_dizini"),
+            ("Anahtar kelimeler", "anahtar_kelimeler"), ("Kişisel notlar", "notlar")
+        ]:
+            st.write(f"**{etiket}:**")
+            st.text(temizle(kitap.get(alan)) or "—")
+
+    st.error("Bu kayıt ve içerdiği tüm bilgiler kalıcı olarak silinecektir.")
+    # Onaylar seçilen kayıt ve kayıt sürümüne bağlıdır.
+    onay_key = f"{secilen_id}_{kitap.get('guncellenme_tarihi')}"
+    with st.form(f"silme_form_{onay_key}", clear_on_submit=True):
+        onay = st.checkbox("Doğru kaydı seçtiğimi ve işlemin kalıcı olduğunu onaylıyorum.")
+        son_onay = st.text_input("Son onay için SİL yazın")
+        sil = st.form_submit_button("Yayını kalıcı olarak sil", type="primary")
+
+    if sil:
+        if not onay or son_onay.strip() != "SİL":
+            st.warning("Her iki onayı da tamamlayın. Kayıt silinmedi.")
+            st.stop()
+        try:
+            sorgu = (
+                sb.table("kitaplar").delete()
+                .eq("id", secilen_id)
+                .eq("kullanici_id", user_id)
+            )
+            if kitap.get("guncellenme_tarihi") is not None:
+                sorgu = sorgu.eq("guncellenme_tarihi", kitap["guncellenme_tarihi"])
+            else:
+                sorgu = sorgu.is_("guncellenme_tarihi", "null")
+            sonuc = sorgu.execute()
+            if len(sonuc.data or []) != 1 or sonuc.data[0].get("id") != secilen_id:
+                st.warning("Silme sonucu doğrulanamadı. Yeniden arayarak kaydı kontrol edin.")
+                st.stop()
+            kalan = (
+                sb.table("kitaplar").select("id")
+                .eq("id", secilen_id).eq("kullanici_id", user_id).execute()
+            )
+            if kalan.data:
+                st.error("Kayıt hâlâ mevcut. Silme doğrulanamadı.")
+                st.stop()
+        except Exception:
+            st.error("Silme işleminin sonucu doğrulanamadı. Tekrar denemeden önce kaydı arayın.")
+            st.stop()
+        st.session_state.silme_mesaji = f"{kitap['baslik']} başarıyla silindi."
+        st.rerun()
