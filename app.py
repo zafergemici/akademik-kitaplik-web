@@ -1,4 +1,3 @@
-
 import streamlit as st
 import requests
 import re
@@ -382,7 +381,7 @@ def open_library_json(path):
         timeout=15,
         headers={
             "Accept": "application/json",
-            "User-Agent": "AkademikKitapligim/3.1"
+            "User-Agent": "AkademikKitapligim/3.2"
         }
     )
 
@@ -557,11 +556,12 @@ def open_library_isbn_sorgula(isbn):
 # KİTAP EKLEME VE DÜZENLEME FORMU
 # ==========================================
 
-def kitap_formu(kitap=None):
+def kitap_formu(kitap=None, oneriler=None):
 
     kitap = kitap or {}
 
     duzenleme = bool(kitap.get("id"))
+    form_verisi = {**kitap, **(oneriler or {})}
 
     durumlar = [
         "Kaydedildi",
@@ -577,7 +577,7 @@ def kitap_formu(kitap=None):
         durumlar.append(mevcut_durum)
 
     form_key = (
-        f"edit_{kitap['id']}"
+        f"edit_{kitap['id']}_{st.session_state.get('edit_version', 0)}"
         if duzenleme
         else f"add_book_{st.session_state.get('form_version', 0)}"
     )
@@ -586,7 +586,7 @@ def kitap_formu(kitap=None):
 
         return st.text_input(
             etiket,
-            value=temizle(kitap.get(alan)),
+            value=temizle(form_verisi.get(alan)),
             key=f"{form_key}_{alan}"
         )
 
@@ -594,7 +594,7 @@ def kitap_formu(kitap=None):
 
         return st.text_area(
             etiket,
-            value=temizle(kitap.get(alan)),
+            value=temizle(form_verisi.get(alan)),
             height=yukseklik,
             key=f"{form_key}_{alan}"
         )
@@ -636,7 +636,7 @@ def kitap_formu(kitap=None):
             min_value=0,
             max_value=2200,
             value=int(
-                kitap.get("yayin_yili") or 0
+                form_verisi.get("yayin_yili") or 0
             ),
             step=1,
             key=f"{form_key}_yayin_yili"
@@ -869,9 +869,11 @@ def kitap_formu(kitap=None):
 
                 return
 
-            st.success(
-                "Kitap bilgileri güncellendi."
-            )
+            st.session_state.pop(f"edit_oneri_{kitap['id']}", None)
+            st.session_state.pop(f"edit_kaynak_{kitap['id']}", None)
+            st.session_state.edit_version = st.session_state.get("edit_version", 0) + 1
+            st.session_state.edit_mesaji = "Kitap bilgileri güncellendi."
+            st.rerun()
 
         else:
 
@@ -955,7 +957,7 @@ with st.sidebar:
             st.rerun()
 
     st.caption(
-        "Akademik Kitaplığım — Sürüm 3.1"
+        "Akademik Kitaplığım — Sürüm 3.2"
     )
 
 
@@ -1293,6 +1295,9 @@ elif page == "Kitap ekle":
 
 elif page == "Kitap düzenle":
 
+    if "edit_mesaji" in st.session_state:
+        st.success(st.session_state.pop("edit_mesaji"))
+
     st.subheader(
         "Mevcut yayını düzenle"
     )
@@ -1359,9 +1364,63 @@ elif page == "Kitap düzenle":
         )
     )
 
-    kitap_formu(
-        kitap_sozlugu[secilen_id]
+    kitap = kitap_sozlugu[secilen_id]
+    st.markdown("### ISBN ile mevcut künyeyi tamamla")
+    st.caption("Kaynak bilgileri önce karşılaştırılır. Veritabanı yalnızca düzenleme formu kaydedildiğinde değişir.")
+    isbn_adayi = st.text_input(
+        "Künye tamamlamak için ISBN",
+        value=temizle(kitap.get("isbn")),
+        key=f"edit_isbn_lookup_{secilen_id}"
     )
+    kaynak_anahtar = f"edit_kaynak_{secilen_id}"
+    oneri_anahtar = f"edit_oneri_{secilen_id}"
+    if st.button("ISBN ile künye getir", key=f"lookup_{secilen_id}"):
+        st.session_state.pop(kaynak_anahtar, None)
+        try:
+            with st.spinner("Bibliyografik bilgiler aranıyor..."):
+                sonuc = open_library_isbn_sorgula(isbn_adayi)
+            if sonuc:
+                st.session_state[kaynak_anahtar] = sonuc
+            else:
+                st.warning("Open Library'de eşleşen yayın bulunamadı.")
+        except (requests.RequestException, ValueError) as e:
+            st.warning(f"Künye getirilemedi: {e}")
+    kaynak = st.session_state.get(kaynak_anahtar)
+    if kaynak and isbn_temizle(isbn_adayi) == kaynak.get("isbn"):
+        st.warning("Kaynak kaydının elinizdeki baskıya ait olduğunu kontrol edin. Dolu alanlar varsayılan olarak korunur.")
+        if kaynak.get("yazar_uyarisi"):
+            st.warning("Bazı yazar bilgileri getirilemedi.")
+        if kaynak.get("kaynak_tarih"):
+            st.caption(f"Kaynak yayın tarihi: {kaynak['kaynak_tarih']}")
+        if re.fullmatch(r"/books/OL\d+M", temizle(kaynak.get("kaynak_key"))):
+            st.markdown(f"[Open Library kaynak kaydını aç]({OPEN_LIBRARY}{kaynak['kaynak_key']})")
+        secimler = {}
+        with st.form(f"kunye_karsilastir_{secilen_id}_{kaynak['isbn']}"):
+            for alan, etiket in {
+                "baslik": "Başlık", "yazar": "Yazar", "isbn": "ISBN",
+                "yayinevi": "Yayınevi", "yayin_yeri": "Yayın yeri",
+                "yayin_yili": "Yayın yılı", "baski": "Baskı"
+            }.items():
+                mevcut = kitap.get(alan)
+                yeni = kaynak.get(alan)
+                if not temizle(yeni) or temizle(mevcut) == temizle(yeni):
+                    continue
+                st.write(f"**{etiket}** — Mevcut: {temizle(mevcut) or 'Boş'} | Kaynak: {temizle(yeni)}")
+                if st.checkbox(f"{etiket} bilgisini aktar", value=not bool(temizle(mevcut)), key=f"aktar_{secilen_id}_{kaynak['isbn']}_{alan}"):
+                    secimler[alan] = yeni
+            aktar = st.form_submit_button("Seçilen bilgileri düzenleme formuna aktar")
+        if aktar:
+            st.session_state[oneri_anahtar] = secimler
+            st.session_state.edit_version = st.session_state.get("edit_version", 0) + 1
+            st.rerun()
+    oneriler = st.session_state.get(oneri_anahtar, {})
+    if oneriler:
+        st.info("Seçilen bilgiler forma aktarıldı. Kalıcı kayıt için değişiklikleri kaydedin.")
+        if st.button("Aktarılan bilgileri geri al", key=f"geri_{secilen_id}"):
+            st.session_state.pop(oneri_anahtar, None)
+            st.session_state.edit_version = st.session_state.get("edit_version", 0) + 1
+            st.rerun()
+    kitap_formu(kitap, oneriler)
 
 
 # ==========================================
