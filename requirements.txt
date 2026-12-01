@@ -1,5 +1,3 @@
 streamlit
 supabase
 requests
-Pillow
-zxing-cpp
