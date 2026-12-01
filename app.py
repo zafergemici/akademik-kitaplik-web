@@ -246,6 +246,42 @@ def isbn10_donustur(isbn):
     return temel + son
 
 
+def barkod_girisi(hedef, alan, varsayilan="", yeni_kayit=False):
+    """Fotoğraftan ISBN oku; kullanıcı seçmeden hedef alanı değiştirme."""
+    if hedef not in st.session_state:
+        st.session_state[hedef] = varsayilan
+    with st.expander("📷 ISBN barkodu okut"):
+        if yeni_kayit:
+            st.caption("Yeni barkod aktarımı mevcut ekleme formunu sıfırlar. Kaydedilmemiş bilgileri önce kontrol edin.")
+        if not st.checkbox("Kamerayı aç", key=f"kamera_ac_{alan}"):
+            return
+        foto = st.camera_input("Kitabın arka kapağındaki barkodu çekin", key=f"kamera_{alan}")
+        if foto is None:
+            return
+        try:
+            from PIL import Image, ImageOps
+            import zxingcpp
+            with Image.open(foto) as resim:
+                resim = ImageOps.exif_transpose(resim).convert("RGB")
+                barkodlar = zxingcpp.read_barcodes(resim)
+            adaylar = sorted({b.text for b in barkodlar
+                              if re.fullmatch(r"[0-9]{13}", b.text)
+                              and isbn_gecerli_mi(b.text)})
+        except Exception:
+            st.warning("Barkod çözümlenemedi. Manuel ISBN girebilirsiniz.")
+            return
+        if not adaylar:
+            st.warning("Geçerli ISBN barkodu bulunamadı. Daha net bir fotoğraf çekin veya manuel giriş yapın.")
+            return
+        secim = st.selectbox("Okunan ISBN", adaylar, key=f"barkod_sec_{alan}")
+        if st.button("ISBN numarasını kullan", key=f"barkod_kullan_{alan}"):
+            st.session_state[hedef] = secim
+            if yeni_kayit:
+                st.session_state.isbn_kunye = {"isbn": secim}
+                st.session_state.form_version = st.session_state.get("form_version", 0) + 1
+            st.success(f"ISBN aktarıldı: {secim}")
+
+
 # ==========================================
 # VERİTABANI FONKSİYONLARI
 # ==========================================
@@ -381,7 +417,7 @@ def open_library_json(path):
         timeout=15,
         headers={
             "Accept": "application/json",
-            "User-Agent": "AkademikKitapligim/3.2"
+            "User-Agent": "AkademikKitapligim/3.3"
         }
     )
 
@@ -957,7 +993,7 @@ with st.sidebar:
             st.rerun()
 
     st.caption(
-        "Akademik Kitaplığım — Sürüm 3.2"
+        "Akademik Kitaplığım — Sürüm 3.3"
     )
 
 
@@ -967,9 +1003,11 @@ with st.sidebar:
 
 if page == "Kitap ara":
 
+    barkod_girisi("arama_sorgu", "arama")
     query = st.text_input(
         "Kitap adı, yazar, ISBN veya içindekilerde ara",
-        placeholder="Örn. Osmanlı eğitim"
+        placeholder="Örn. Osmanlı eğitim",
+        key="arama_sorgu"
     )
 
     try:
@@ -986,19 +1024,16 @@ if page == "Kitap ara":
         f"Kitaplığınızdaki toplam yayın: {len(kitaplar)}"
     )
 
-    kitaplar = kitap_filtrele(
-        kitaplar,
-        query,
-        [
-            "baslik",
-            "yazar",
-            "isbn",
-            "yayinevi",
-            "icindekiler",
-            "sozcuk_dizini",
-            "anahtar_kelimeler"
-        ]
-    )
+    if isbn_gecerli_mi(query):
+        hedef = isbn13_donustur(query)
+        kitaplar = [b for b in kitaplar if isbn13_donustur(b.get("isbn")) == hedef]
+        if not kitaplar:
+            st.info("Bu ISBN kayıtlı değil. ISBN bilgisi eksik yayınlar bulunabileceğinden kitap adıyla da arayın.")
+    else:
+        kitaplar = kitap_filtrele(
+            kitaplar, query,
+            ["baslik", "yazar", "isbn", "yayinevi", "icindekiler", "sozcuk_dizini", "anahtar_kelimeler"]
+        )
 
     st.write(
         f"**{len(kitaplar)} yayın bulundu.**"
@@ -1098,6 +1133,7 @@ elif page == "Kitap ekle":
     if st.session_state.pop("isbn_sorgu_temizle", False):
         st.session_state["isbn_sorgu"] = ""
 
+    barkod_girisi("isbn_sorgu", "ekle", yeni_kayit=True)
     sorgu_isbn = st.text_input(
         "Sorgulanacak ISBN",
         placeholder="Örn. 9786050918120",
@@ -1193,7 +1229,7 @@ elif page == "Kitap ekle":
         "isbn_kunye"
     )
 
-    if kunye:
+    if kunye and kunye.get("kaynak_key"):
 
         st.success(
             "Open Library künyesi forma aktarıldı."
@@ -1282,6 +1318,13 @@ elif page == "Kitap ekle":
                 "Mevcut ISBN kayıtları kontrol edilemedi."
             )
 
+    if kunye and not kunye.get("kaynak_key"):
+        st.info("ISBN forma aktarıldı. Künye getir düğmesiyle kaynak sorgulayabilir veya bilgileri manuel girebilirsiniz.")
+        try:
+            for eslesen in isbn_eslesmeleri(kunye["isbn"]):
+                st.warning("Bu ISBN kitaplığınızda zaten bulunuyor: " + kitap_etiketi(eslesen))
+        except Exception:
+            st.warning("Mevcut ISBN kayıtları kontrol edilemedi.")
     st.divider()
 
     st.markdown("### Bibliyografik bilgiler")
@@ -1367,9 +1410,9 @@ elif page == "Kitap düzenle":
     kitap = kitap_sozlugu[secilen_id]
     st.markdown("### ISBN ile mevcut künyeyi tamamla")
     st.caption("Kaynak bilgileri önce karşılaştırılır. Veritabanı yalnızca düzenleme formu kaydedildiğinde değişir.")
+    barkod_girisi(f"edit_isbn_lookup_{secilen_id}", f"edit_{secilen_id}", temizle(kitap.get("isbn")))
     isbn_adayi = st.text_input(
         "Künye tamamlamak için ISBN",
-        value=temizle(kitap.get("isbn")),
         key=f"edit_isbn_lookup_{secilen_id}"
     )
     kaynak_anahtar = f"edit_kaynak_{secilen_id}"
@@ -1411,6 +1454,11 @@ elif page == "Kitap düzenle":
             aktar = st.form_submit_button("Seçilen bilgileri düzenleme formuna aktar")
         if aktar:
             st.session_state[oneri_anahtar] = secimler
+            st.session_state.edit_version = st.session_state.get("edit_version", 0) + 1
+            st.rerun()
+    if isbn_gecerli_mi(isbn_adayi) and isbn_temizle(isbn_adayi) != isbn_temizle(kitap.get("isbn")):
+        if st.button("Yalnızca ISBN bilgisini forma aktar", key=f"isbn_only_{secilen_id}"):
+            st.session_state[oneri_anahtar] = {"isbn": isbn_temizle(isbn_adayi)}
             st.session_state.edit_version = st.session_state.get("edit_version", 0) + 1
             st.rerun()
     oneriler = st.session_state.get(oneri_anahtar, {})
