@@ -958,7 +958,7 @@ with st.sidebar:
             st.rerun()
 
     st.caption(
-        "Akademik Kitaplığım — Sürüm 3.6"
+        "Akademik Kitaplığım — Sürüm 3.6.1"
     )
 
 
@@ -1585,7 +1585,7 @@ elif page == "Kitap sil":
         st.rerun()
 
 # ==========================================
-# KİTAPLIK İSTATİSTİKLERİ (3.6)
+# KİTAPLIK İSTATİSTİKLERİ (3.6.1)
 # ==========================================
 
 elif page == "İstatistikler":
@@ -1620,27 +1620,32 @@ elif page == "İstatistikler":
         st.dataframe(df, hide_index=True, use_container_width=True)
 
     durumlar = dagilim("durum")
-    bekleyen = durumlar["Kaydedildi"]
+    bekleyen = durumlar["Kaydedildi"] + durumlar["Belirtilmemiş"]
     taranan = durumlar["Tarandı"]
-    ihrac = durumlar["Tarandı ve ihraç edildi"]
+    ihrac = durumlar["Tarandı ve ihraç edildi"] + durumlar["Tarandı ve İndeksten Çıkarıldı"]
     okunan = taranan + ihrac
     diger = toplam - bekleyen - okunan
+    mevcut = toplam - ihrac
     a, b = st.columns(2)
     a.metric("Toplam yayın kaydı", toplam)
     b.metric("Okunan / taranan yayın", okunan)
-    a.metric("Henüz taranmamış", bekleyen)
+    a.metric("Henüz okunmamış", bekleyen)
     b.metric("Tarandı ve ihraç edildi", ihrac)
-    a.metric("İhraç edildi olarak işaretlenmemiş", toplam - ihrac)
-    b.metric("Genel okuma oranı", f"%{yuzde(okunan):.1f}")
+    a.metric("İhraç edildi olarak işaretlenmemiş" if diger else "Mevcut fiziksel koleksiyon", mevcut)
+    b.metric("Okunmuş ve koleksiyonda", taranan)
+    a.metric("Genel okuma oranı", f"%{yuzde(okunan):.1f}")
+    b.metric("Mevcut koleksiyonda okuma oranı", f"%{100 * taranan / mevcut:.1f}" if mevcut and not diger else "—")
     st.progress(okunan / toplam)
-    st.caption("Okuma oranı = (Tarandı + Tarandı ve ihraç edildi) / tüm yayın kayıtları. Nüsha ve yayın kayıtları ayrı ayrı sayılır.")
+    st.caption("Genel okuma oranı: okunan tüm kayıtlar / tüm yayın kayıtları. Mevcut koleksiyon oranı: koleksiyondaki okunan kayıtlar / koleksiyondaki tüm kayıtlar. Boş durumlar okunmamış sayılır; eski ve yeni ihraç ifadeleri birlikte değerlendirilir.")
     if diger:
-        st.warning(f"{diger} kaydın durumu boş veya standart dışı; okunan ya da taranmamış olarak sınıflandırılmadı.")
+        st.warning(f"{diger} kaydın durumu standart dışı; okunan ya da okunmamış olarak sınıflandırılmadı.")
 
     t1, t2, t3 = st.tabs(["Koleksiyon", "Bibliyografik dağılım", "Veri doluluğu"])
     with t1:
         st.markdown("### Durum dağılımı")
-        grafik(durumlar, "Durum")
+        grafik(Counter({"Okunmamış": bekleyen, "Okunmuş ve koleksiyonda": taranan, "Okunmuş ve koleksiyondan çıkarılmış": ihrac, **({"Sınıflandırılmamış": diger} if diger else {})}), "Durum")
+        with st.expander("Orijinal durum kayıtları"):
+            grafik(durumlar, "Orijinal durum")
         st.markdown("### Raf ve fiziksel konum")
         raflar = dagilim("raf_no")
         bos_raf = sum(not temizle(b.get("raf_no")) for b in kayitlar)
