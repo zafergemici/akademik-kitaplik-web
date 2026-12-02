@@ -941,7 +941,8 @@ with st.sidebar:
             "Kitap ara",
             "Kitap ekle",
             "Kitap düzenle",
-            "Kitap sil"
+            "Kitap sil",
+            "İstatistikler"
         ]
     )
 
@@ -957,7 +958,7 @@ with st.sidebar:
             st.rerun()
 
     st.caption(
-        "Akademik Kitaplığım — Sürüm 3.5.1"
+        "Akademik Kitaplığım — Sürüm 3.6"
     )
 
 
@@ -1582,3 +1583,101 @@ elif page == "Kitap sil":
             st.stop()
         st.session_state.silme_mesaji = f"{kitap['baslik']} başarıyla silindi."
         st.rerun()
+
+# ==========================================
+# KİTAPLIK İSTATİSTİKLERİ (3.6)
+# ==========================================
+
+elif page == "İstatistikler":
+    from collections import Counter
+    import pandas as pd
+
+    st.subheader("📊 Kitaplık istatistikleri")
+    try:
+        kayitlar = kitaplari_getir()
+    except Exception:
+        st.error("İstatistikler için yayınlar okunamadı.")
+        st.stop()
+
+    toplam = len(kayitlar)
+    if not toplam:
+        st.info("Henüz kayıtlı yayın bulunmuyor.")
+        st.stop()
+
+    def yuzde(n):
+        return 100 * n / toplam
+
+    def dagilim(alan):
+        return Counter(temizle(b.get(alan)) or "Belirtilmemiş" for b in kayitlar)
+
+    def grafik(tablo, etiket, sinir=None):
+        satirlar = tablo.most_common(sinir)
+        if not satirlar:
+            st.info("Gösterilecek veri bulunmuyor.")
+            return
+        df = pd.DataFrame(satirlar, columns=[etiket, "Yayın sayısı"])
+        st.bar_chart(df.set_index(etiket))
+        st.dataframe(df, hide_index=True, use_container_width=True)
+
+    durumlar = dagilim("durum")
+    bekleyen = durumlar["Kaydedildi"]
+    taranan = durumlar["Tarandı"]
+    ihrac = durumlar["Tarandı ve ihraç edildi"]
+    okunan = taranan + ihrac
+    diger = toplam - bekleyen - okunan
+    a, b = st.columns(2)
+    a.metric("Toplam yayın kaydı", toplam)
+    b.metric("Okunan / taranan yayın", okunan)
+    a.metric("Henüz taranmamış", bekleyen)
+    b.metric("Tarandı ve ihraç edildi", ihrac)
+    a.metric("İhraç edildi olarak işaretlenmemiş", toplam - ihrac)
+    b.metric("Genel okuma oranı", f"%{yuzde(okunan):.1f}")
+    st.progress(okunan / toplam)
+    st.caption("Okuma oranı = (Tarandı + Tarandı ve ihraç edildi) / tüm yayın kayıtları. Nüsha ve yayın kayıtları ayrı ayrı sayılır.")
+    if diger:
+        st.warning(f"{diger} kaydın durumu boş veya standart dışı; okunan ya da taranmamış olarak sınıflandırılmadı.")
+
+    t1, t2, t3 = st.tabs(["Koleksiyon", "Bibliyografik dağılım", "Veri doluluğu"])
+    with t1:
+        st.markdown("### Durum dağılımı")
+        grafik(durumlar, "Durum")
+        st.markdown("### Raf ve fiziksel konum")
+        raflar = dagilim("raf_no")
+        bos_raf = sum(not temizle(b.get("raf_no")) for b in kayitlar)
+        st.metric("Konumu belirtilmiş kayıt", toplam - bos_raf)
+        st.caption(f"Konumu belirtilmemiş: {bos_raf} (%{yuzde(bos_raf):.1f}). İhraç edilen kayıtlar da dahildir; boş raf bilgisi her zaman eksik veri anlamına gelmez.")
+        grafik(raflar, "Raf / konum")
+    with t2:
+        st.markdown("### Yayın türleri")
+        grafik(dagilim("yayin_turu"), "Yayın türü")
+        st.markdown("### Yayın yılları")
+        yillar = Counter(b["yayin_yili"] for b in kayitlar if isinstance(b.get("yayin_yili"), int) and b["yayin_yili"] > 0)
+        st.caption(f"Yılı bilinmeyen veya geçersiz: {toplam - sum(yillar.values())} kayıt.")
+        if yillar:
+            df = pd.DataFrame(sorted(yillar.items()), columns=["Yıl", "Yayın sayısı"])
+            st.bar_chart(df.assign(Yıl=df["Yıl"].astype(str)).set_index("Yıl"))
+            donemler = Counter()
+            for yil, adet in yillar.items():
+                bas = yil // 10 * 10
+                donemler[f"{bas}–{bas+9}"] += adet
+            st.markdown("### On yıllık dönemler")
+            df = pd.DataFrame(sorted(donemler.items()), columns=["Dönem", "Yayın sayısı"])
+            st.bar_chart(df.set_index("Dönem"))
+            st.dataframe(df, hide_index=True, use_container_width=True)
+        else:
+            st.info("Yayın yılı bilgisi bulunmuyor.")
+        for alan, etiket in [("yazar", "Yazar"), ("yayinevi", "Yayınevi")]:
+            st.markdown(f"### En sık kayıtlı {etiket.lower()} adları (ilk 10)")
+            sayilar = Counter(temizle(b.get(alan)) for b in kayitlar if temizle(b.get(alan)))
+            grafik(sayilar, etiket, 10)
+        st.caption("Yazar ve yayınevi adları kayıtlı metin biçimine göre sayılır; ortak yazarlıklar ayrıştırılmaz, farklı yazımlar birleştirilmez.")
+    with t3:
+        st.markdown("### Bibliyografik ve içerik alanlarının doluluğu")
+        satirlar = []
+        for alan, etiket in [("isbn", "ISBN"), ("yazar", "Yazar"), ("yayinevi", "Yayınevi"), ("yayin_yili", "Yayın yılı"), ("raf_no", "Raf numarası"), ("icindekiler", "İçindekiler"), ("sozcuk_dizini", "Sözcük dizini (Fihrist)"), ("anahtar_kelimeler", "Anahtar kelimeler"), ("notlar", "Kişisel notlar")]:
+            n = sum(bool(temizle(b.get(alan))) and (alan != "yayin_yili" or bool(b.get(alan))) for b in kayitlar)
+            satirlar.append((etiket, n, toplam-n, round(yuzde(n), 1)))
+        df = pd.DataFrame(satirlar, columns=["Alan", "Dolu", "Boş", "Doluluk (%)"])
+        st.bar_chart(df.set_index("Alan")[["Doluluk (%)"]])
+        st.dataframe(df, hide_index=True, use_container_width=True)
+        st.caption("Payda tüm yayın kayıtlarıdır. Doluluk, bilginin doğruluğunu veya ilgili yayın türü için zorunlu olduğunu göstermez.")
