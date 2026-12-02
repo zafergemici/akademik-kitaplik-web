@@ -3,7 +3,7 @@ import requests
 import re
 
 from supabase import create_client
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 # ==========================================
 # UYGULAMA AYARLARI
@@ -249,6 +249,123 @@ def isbn10_donustur(isbn):
 # ==========================================
 # VERİTABANI FONKSİYONLARI
 # ==========================================
+
+# ==========================================
+# DIŞA AKTARMA (3.7)
+# ==========================================
+
+AKTARIM_ALANLARI = {
+    "excel_sira_no": "Excel sıra no", "baslik": "Başlık", "yazar": "Yazar",
+    "isbn": "ISBN", "yayin_turu": "Yayın türü", "yayinevi": "Yayınevi",
+    "yayin_yili": "Yayın yılı", "yayin_yeri": "Yayın yeri", "baski": "Baskı",
+    "cilt": "Cilt", "sayi": "Sayı", "sayfa_araligi": "Sayfa aralığı",
+    "doi": "DOI", "kaynak_yayin": "Kaynak yayın", "raf_no": "Raf no",
+    "durum": "Durum", "okunma_durumu": "Okunma durumu",
+    "koleksiyon_durumu": "Koleksiyon durumu", "icindekiler": "İçindekiler",
+    "sozcuk_dizini": "Sözcük dizini", "anahtar_kelimeler": "Anahtar kelimeler",
+    "notlar": "Kişisel notlar", "id": "Kayıt ID", "kullanici_id": "Kullanıcı ID",
+    "olusturulma_tarihi": "Oluşturulma tarihi", "guncellenme_tarihi": "Güncellenme tarihi"
+}
+
+def aktarim_alanlari(kayitlar):
+    return list(AKTARIM_ALANLARI) + sorted({k for b in kayitlar for k in b} - set(AKTARIM_ALANLARI))
+
+def json_yedek(kayitlar, zaman=None):
+    import json
+    return json.dumps({"format_surumu": 1, "tablo": "kitaplar", "kayit_sayisi": len(kayitlar),
+                       "yedek_tarihi": (zaman or yedek_zamani()).isoformat(), "uygulama_surumu": "3.7", "kayitlar": kayitlar},
+                      ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+
+def csv_aktar(kayitlar):
+    import csv
+    from io import StringIO
+    alanlar = aktarim_alanlari(kayitlar)
+    dosya = StringIO(newline="")
+    yazar = csv.writer(dosya, delimiter=";", quoting=csv.QUOTE_ALL)
+    yazar.writerow([AKTARIM_ALANLARI.get(k, k) for k in alanlar])
+    def guvenli(v):
+        if isinstance(v, str) and (v.lstrip().startswith(("=", "+", "-", "@")) or v.startswith(("\t", "\r", "\n"))):
+            return "'" + v
+        return v
+    for b in kayitlar:
+        yazar.writerow([guvenli(b.get(k)) for k in alanlar])
+    return dosya.getvalue().encode("utf-8-sig")
+
+def excel_aktar(kayitlar, zaman=None):
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    alanlar = aktarim_alanlari(kayitlar)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Yayınlar"
+    ws.append([AKTARIM_ALANLARI.get(k, k) for k in alanlar])
+    for c in ws[1]:
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="24476A")
+    uzun = {"icindekiler", "sozcuk_dizini", "anahtar_kelimeler", "notlar"}
+    for i, k in enumerate(alanlar, 1):
+        ws.column_dimensions[get_column_letter(i)].width = 55 if k in uzun or k == "baslik" else 24
+    for satir, b in enumerate(kayitlar, 2):
+        for sutun, k in enumerate(alanlar, 1):
+            v = b.get(k)
+            if v is None:
+                continue
+            if k not in {"excel_sira_no", "yayin_yili"} or not isinstance(v, (int, float)):
+                v = str(v)
+                if len(v.encode("utf-16-le")) // 2 > 32767 or ILLEGAL_CHARACTERS_RE.search(v):
+                    raise ValueError("Excel hücre sınırı veya desteklenmeyen karakter: " + k + ". Kayıpsız JSON yedeğini kullanın.")
+                c = ws.cell(satir, sutun, v)
+                c.data_type = "s"
+                c.number_format = "@"
+            else:
+                c = ws.cell(satir, sutun, v)
+            c.alignment = Alignment(vertical="top", wrap_text=True)
+        ws.row_dimensions[satir].height = 42
+    ws.freeze_panes = "C2"
+    ws.auto_filter.ref = ws.dimensions
+    bilgi = wb.create_sheet("Aktarım bilgileri")
+    for satir in [("Oluşturulma zamanı", (zaman or yedek_zamani()).isoformat()), ("Uygulama sürümü", "3.7"), ("Yayın sayısı", len(kayitlar))]:
+        bilgi.append(satir)
+    bilgi.column_dimensions["A"].width = 28
+    bilgi.column_dimensions["B"].width = 40
+    out = BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+def yedek_zamani():
+    return datetime.now(timezone(timedelta(hours=3)))
+
+
+def yedek_kaydi(dosya_turu, dosya_adi, yayin_sayisi):
+    try:
+        sb.table("yedekleme_gecmisi").insert({
+            "kullanici_id": user_id, "dosya_turu": dosya_turu,
+            "dosya_adi": dosya_adi, "yayin_sayisi": yayin_sayisi,
+            "uygulama_surumu": "3.7"
+        }).execute()
+        st.session_state.pop("yedek_kayit_hatasi", None)
+    except Exception:
+        st.session_state["yedek_kayit_hatasi"] = True
+
+
+def excel_indirme(kayitlar, anahtar, ad, zaman=None, tam_yedek=False):
+    zaman = zaman or yedek_zamani()
+    try:
+        veri = excel_aktar(kayitlar, zaman)
+    except Exception as e:
+        st.warning("Excel dosyası hazırlanamadı: " + str(e))
+        return
+    dosya = ad + ".xlsx"
+    if not tam_yedek:
+        dosya = ad + "_" + zaman.strftime("%Y-%m-%d_%H-%M-%S") + ".xlsx"
+    st.download_button("Excel (.xlsx) indir", veri, dosya,
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key=anahtar,
+                       on_click=yedek_kaydi if tam_yedek else "rerun",
+                       args=("XLSX", dosya, len(kayitlar)) if tam_yedek else None)
+
 
 def kitaplari_getir():
 
@@ -942,7 +1059,8 @@ with st.sidebar:
             "Kitap ekle",
             "Kitap düzenle",
             "Kitap sil",
-            "İstatistikler"
+            "İstatistikler",
+            "Dışa Aktarma ve Yedekleme"
         ]
     )
 
@@ -958,7 +1076,7 @@ with st.sidebar:
             st.rerun()
 
     st.caption(
-        "Akademik Kitaplığım — Sürüm 3.6.1"
+        "Akademik Kitaplığım — Sürüm 3.7"
     )
 
 
@@ -1057,6 +1175,10 @@ if page == "Kitap ara":
     if not kitaplar:
         st.info("Arama ve filtrelerinize uygun yayın bulunamadı.")
         st.stop()
+    with st.expander("Arama sonuçlarını Excel’e aktar"):
+        st.caption(f"Tüm eşleşen {len(kitaplar)} yayın aktarılır; yalnızca görünen sayfa değil.")
+        if st.checkbox("Excel dosyasını hazırla", key="ara_excel_hazirla"):
+            excel_indirme(kitaplar, "ara_excel_indir", "akademik_kitaplik_arama")
     sayfa_boyutu = 20
     sayfa_sayisi = (len(kitaplar) + sayfa_boyutu - 1) // sayfa_boyutu
     imza = (query, kapsam, tuple(tur), tuple(durum), tuple(raf), yil_modu, alt, ust, siralama)
@@ -1686,3 +1808,48 @@ elif page == "İstatistikler":
         st.bar_chart(df.set_index("Alan")[["Doluluk (%)"]])
         st.dataframe(df, hide_index=True, use_container_width=True)
         st.caption("Payda tüm yayın kayıtlarıdır. Doluluk, bilginin doğruluğunu veya ilgili yayın türü için zorunlu olduğunu göstermez.")
+
+
+elif page == "Dışa Aktarma ve Yedekleme":
+    st.subheader("Dışa Aktarma ve Yedekleme")
+    try:
+        kayitlar = kitaplari_getir()
+    except Exception:
+        st.error("Yayınlar okunamadı; yedek oluşturulmadı.")
+        st.stop()
+    st.metric("Yedeklenecek yayın kaydı", len(kayitlar))
+    st.caption("İhraç edilmiş yayınlar dahil tüm kayıtlar. Veritabanı değiştirilmez.")
+    st.warning("Dosyalar kişisel notlar ve kayıt kimlikleri içerebilir. Güvenli bir yerde saklayın.")
+    if not kayitlar:
+        st.info("Dışa aktarılacak yayın yok.")
+        st.stop()
+    st.markdown("### Son tam yedekleme işlemi")
+    if st.session_state.get("yedek_kayit_hatasi"):
+        st.warning("İndirme isteği alındı ancak yedekleme geçmişi kaydedilemedi.")
+    try:
+        gecmis = (sb.table("yedekleme_gecmisi").select("*")
+                  .eq("kullanici_id", user_id).order("yedekleme_tarihi", desc=True)
+                  .limit(10).execute().data or [])
+        if gecmis:
+            son = gecmis[0]
+            tarih = datetime.fromisoformat(son["yedekleme_tarihi"].replace("Z", "+00:00")).astimezone(timezone(timedelta(hours=3)))
+            st.metric("Son indirme isteği (Türkiye saati)", tarih.strftime("%d.%m.%Y %H:%M:%S"))
+            st.write(f'{son["dosya_turu"]} · {son["yayin_sayisi"]} yayın · {son["dosya_adi"]}')
+            with st.expander("Son 10 yedekleme işlemi"):
+                st.dataframe([{"Tarih (Türkiye)": datetime.fromisoformat(g["yedekleme_tarihi"].replace("Z", "+00:00")).astimezone(timezone(timedelta(hours=3))).strftime("%d.%m.%Y %H:%M:%S"), "Biçim": g["dosya_turu"], "Yayın": g["yayin_sayisi"], "Dosya": g["dosya_adi"]} for g in gecmis], hide_index=True)
+        else:
+            st.info("Henüz kayıtlı yedekleme işlemi yok.")
+    except Exception:
+        st.warning("Yedekleme geçmişi okunamadı. Dosya indirme işlemleri kullanılabilir.")
+    st.caption("Geçmiş, tam koleksiyon için indirme isteğini kaydeder; cihazınıza kaydın tamamlandığını doğrulamaz.")
+    zaman = yedek_zamani()
+    ad = "akademik_kitaplik_" + zaman.strftime("%Y-%m-%d_%H-%M-%S") + "_TR"
+    st.markdown("### JSON — kayıt yedeği")
+    st.download_button("JSON yedeğini indir", json_yedek(kayitlar, zaman), ad + ".json", "application/json", key="tam_json", on_click=yedek_kaydi, args=("JSON", ad + ".json", len(kayitlar)))
+    st.caption("Orijinal alanlar, boş değerler ve kayıt kimlikleri korunur. Veritabanı şeması, kullanıcı hesapları ve güvenlik politikaları dahil değildir; otomatik geri yükleme bu sürümde yoktur.")
+    st.markdown("### Excel — çalışma dosyası")
+    if st.checkbox("Excel dosyasını hazırla", key="tam_excel_hazirla"):
+        excel_indirme(kayitlar, "tam_excel", ad, zaman, tam_yedek=True)
+    st.markdown("### CSV — veri aktarımı")
+    st.download_button("CSV dosyasını indir", csv_aktar(kayitlar), ad + ".csv", "text/csv", key="tam_csv", on_click=yedek_kaydi, args=("CSV", ad + ".csv", len(kayitlar)))
+    st.caption("UTF-8 BOM, noktalı virgül ayırıcı. Formül güvenliği için bazı metinlerin başına apostrof eklenir. ISBN sütununu metin olarak içe aktarın. Kayıpsız arşiv için JSON kullanın.")
