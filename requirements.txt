@@ -2,4 +2,3 @@ streamlit
 supabase
 requests
 openpyxl
-python-docx
