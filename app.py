@@ -957,7 +957,7 @@ with st.sidebar:
             st.rerun()
 
     st.caption(
-        "Akademik Kitaplığım — Sürüm 3.5"
+        "Akademik Kitaplığım — Sürüm 3.5.1"
     )
 
 
@@ -994,8 +994,17 @@ if page == "Kitap ara":
         "Kişisel notlar": ["notlar"]
     }
     def arama_temizle():
-        for anahtar in ("ara_sorgu", "ara_kapsam", "ara_tur", "ara_durum",
-                        "ara_raf", "ara_yil", "ara_alt", "ara_ust", "ara_siralama", "ara_sayfa"):
+        st.session_state.update({
+            "ara_sorgu": "",
+            "ara_kapsam": "Tüm alanlar",
+            "ara_tur": [],
+            "ara_durum": [],
+            "ara_raf": [],
+            "ara_yil": "Tümü",
+            "ara_siralama": "Başlık (A–Z)",
+            "ara_sayfa": 1
+        })
+        for anahtar in ("ara_alt", "ara_ust", "ara_imza"):
             st.session_state.pop(anahtar, None)
 
     query = st.text_input("Aranacak ifade", placeholder="Örn. Osmanlı eğitim", key="ara_sorgu")
