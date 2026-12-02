@@ -381,7 +381,7 @@ def open_library_json(path):
         timeout=15,
         headers={
             "Accept": "application/json",
-            "User-Agent": "AkademikKitapligim/3.2"
+            "User-Agent": "AkademikKitapligim/3.5"
         }
     )
 
@@ -695,7 +695,7 @@ def kitap_formu(kitap=None, oneriler=None):
         )
 
         sozcuk_dizini = uzun_metin(
-            "Sözcük dizini",
+            "Sözcük dizini (Fihrist)",
             "sozcuk_dizini",
             150
         )
@@ -957,7 +957,7 @@ with st.sidebar:
             st.rerun()
 
     st.caption(
-        "Akademik Kitaplığım — Sürüm 3.4"
+        "Akademik Kitaplığım — Sürüm 3.5"
     )
 
 
@@ -967,62 +967,96 @@ with st.sidebar:
 
 if page == "Kitap ara":
 
-    query = st.text_input(
-        "Kitap adı, yazar, ISBN veya içindekilerde ara",
-        placeholder="Örn. Osmanlı eğitim"
-    )
-
     try:
-
-        kitaplar = kitaplari_getir()
-
+        tum_kitaplar = kitaplari_getir()
     except Exception as e:
-
         st.error("Kitaplar okunamadı.")
         st.code(str(e))
         st.stop()
 
-    st.caption(
-        f"Kitaplığınızdaki toplam yayın: {len(kitaplar)}"
-    )
+    st.caption(f"Kitaplığınızdaki toplam yayın: {len(tum_kitaplar)}")
+    arama_alanlari = {
+        "baslik": "Başlık", "yazar": "Yazar", "isbn": "ISBN",
+        "yayinevi": "Yayınevi", "yayin_yeri": "Yayın yeri",
+        "yayin_yili": "Yayın yılı", "yayin_turu": "Yayın türü",
+        "baski": "Baskı", "cilt": "Cilt", "sayi": "Sayı",
+        "doi": "DOI", "kaynak_yayin": "Kaynak yayın",
+        "sayfa_araligi": "Sayfa aralığı", "excel_sira_no": "Excel sıra numarası",
+        "icindekiler": "İçindekiler", "sozcuk_dizini": "Sözcük dizini (Fihrist)",
+        "anahtar_kelimeler": "Anahtar kelimeler", "notlar": "Kişisel notlar"
+    }
+    kapsamlar = {
+        "Tüm alanlar": list(arama_alanlari),
+        "Yayın künyesi": list(arama_alanlari)[:-4],
+        "İçindekiler": ["icindekiler"],
+        "Sözcük dizini (Fihrist)": ["sozcuk_dizini"],
+        "Anahtar kelimeler": ["anahtar_kelimeler"],
+        "Kişisel notlar": ["notlar"]
+    }
+    def arama_temizle():
+        for anahtar in ("ara_sorgu", "ara_kapsam", "ara_tur", "ara_durum",
+                        "ara_raf", "ara_yil", "ara_alt", "ara_ust", "ara_siralama", "ara_sayfa"):
+            st.session_state.pop(anahtar, None)
 
-    kitaplar = kitap_filtrele(
-        kitaplar,
-        query,
-        [
-            "baslik",
-            "yazar",
-            "isbn",
-            "yayinevi",
-            "icindekiler",
-            "sozcuk_dizini",
-            "anahtar_kelimeler"
-        ]
-    )
+    query = st.text_input("Aranacak ifade", placeholder="Örn. Osmanlı eğitim", key="ara_sorgu")
+    kapsam = st.selectbox("Arama kapsamı", list(kapsamlar), key="ara_kapsam")
+    secili_alanlar = kapsamlar[kapsam]
+    kelimeler = turkce_normalize(query).split()
+    st.caption("Bütün arama sözcükleri seçilen alanlarda bulunmalıdır; farklı alanlarda eşleşebilir.")
 
-    st.write(
-        f"**{len(kitaplar)} yayın bulundu.**"
-    )
+    def secenekler(alan):
+        return sorted({temizle(b.get(alan)) for b in tum_kitaplar if temizle(b.get(alan))}, key=turkce_normalize)
 
+    with st.expander("Gelişmiş filtreler ve sıralama"):
+        tur = st.multiselect("Yayın türü", secenekler("yayin_turu"), key="ara_tur")
+        durum = st.multiselect("Durum", secenekler("durum"), key="ara_durum")
+        raf = st.multiselect("Raf numarası", secenekler("raf_no"), key="ara_raf")
+        yil_modu = st.selectbox("Yayın yılı", ["Tümü", "Yıl aralığı", "Yılı bilinmeyenler"], key="ara_yil")
+        yillar = [b["yayin_yili"] for b in tum_kitaplar if isinstance(b.get("yayin_yili"), int) and b["yayin_yili"] > 0]
+        alt, ust = min(yillar, default=1000), max(yillar, default=2200)
+        if yil_modu == "Yıl aralığı":
+            alt = st.number_input("Başlangıç yılı", min_value=1, max_value=2200, value=min(alt, 2200), step=1, key="ara_alt")
+            ust = st.number_input("Bitiş yılı", min_value=1, max_value=2200, value=min(ust, 2200), step=1, key="ara_ust")
+        siralama = st.selectbox("Sıralama", ["Başlık (A–Z)", "Yazar (A–Z)", "Yayın yılı (yeniden eskiye)", "Yayın yılı (eskiden yeniye)"], key="ara_siralama")
+        st.button("Filtreleri temizle", on_click=arama_temizle)
+
+    kitaplar = kitap_filtrele(tum_kitaplar, query, secili_alanlar)
+    for alan, secim in [("yayin_turu", tur), ("durum", durum), ("raf_no", raf)]:
+        if secim:
+            kitaplar = [b for b in kitaplar if temizle(b.get(alan)) in secim]
+    if yil_modu == "Yıl aralığı":
+        if alt > ust:
+            st.warning("Başlangıç yılı bitiş yılından büyük olamaz.")
+            st.stop()
+        kitaplar = [b for b in kitaplar if b.get("yayin_yili") and alt <= b["yayin_yili"] <= ust]
+    elif yil_modu == "Yılı bilinmeyenler":
+        kitaplar = [b for b in kitaplar if not b.get("yayin_yili")]
+
+    def turkce_sira(metin):
+        alfabe = "abcçdefgğhıijklmnoöprsştuüvyz"
+        return tuple((0, alfabe.index(c)) if c in alfabe else (1, ord(c)) for c in turkce_normalize(metin))
+
+    kitaplar.sort(key=lambda b: (turkce_sira(b.get("baslik")), str(b["id"])))
+    if siralama == "Yazar (A–Z)":
+        kitaplar.sort(key=lambda b: (not bool(temizle(b.get("yazar"))), turkce_sira(b.get("yazar"))))
+    elif siralama.startswith("Yayın yılı"):
+        yon = -1 if "yeniden" in siralama else 1
+        kitaplar.sort(key=lambda b: (not bool(b.get("yayin_yili")), yon * (b.get("yayin_yili") or 0)))
+
+    st.write(f"**{len(kitaplar)} yayın bulundu.**")
+    if not kitaplar:
+        st.info("Arama ve filtrelerinize uygun yayın bulunamadı.")
+        st.stop()
     sayfa_boyutu = 20
-
-    sayfa_sayisi = max(
-        1,
-        (
-            len(kitaplar)
-            + sayfa_boyutu
-            - 1
-        ) // sayfa_boyutu
-    )
-
-    sayfa = st.selectbox(
-        "Sonuç sayfası",
-        range(1, sayfa_sayisi + 1)
-    )
-
-    baslangic = (
-        sayfa - 1
-    ) * sayfa_boyutu
+    sayfa_sayisi = (len(kitaplar) + sayfa_boyutu - 1) // sayfa_boyutu
+    imza = (query, kapsam, tuple(tur), tuple(durum), tuple(raf), yil_modu, alt, ust, siralama)
+    if st.session_state.get("ara_imza") != imza:
+        st.session_state["ara_sayfa"] = 1
+        st.session_state["ara_imza"] = imza
+    if st.session_state.get("ara_sayfa", 1) > sayfa_sayisi:
+        st.session_state["ara_sayfa"] = 1
+    sayfa = st.selectbox("Sonuç sayfası", range(1, sayfa_sayisi + 1), key="ara_sayfa")
+    baslangic = (sayfa - 1) * sayfa_boyutu
 
     for b in kitaplar[
         baslangic:baslangic + sayfa_boyutu
@@ -1031,6 +1065,12 @@ if page == "Kitap ara":
         with st.expander(
             kitap_etiketi(b)
         ):
+
+            if kelimeler:
+                eslesen = [etiket for alan, etiket in arama_alanlari.items()
+                           if alan in secili_alanlar and any(
+                               k in turkce_normalize(b.get(alan)) for k in kelimeler)]
+                st.caption("Eşleşen alanlar: " + ", ".join(eslesen))
 
             alanlar = {
                 "ISBN": "isbn",
@@ -1058,7 +1098,7 @@ if page == "Kitap ara":
 
             for etiket, alan in [
                 ("İçindekiler", "icindekiler"),
-                ("Sözcük dizini", "sozcuk_dizini"),
+                ("Sözcük dizini (Fihrist)", "sozcuk_dizini"),
                 ("Anahtar kelimeler", "anahtar_kelimeler"),
                 ("Kişisel notlar", "notlar")
             ]:
@@ -1489,7 +1529,7 @@ elif page == "Kitap sil":
 
     with st.expander("İçindekiler ve diğer metinler"):
         for etiket, alan in [
-            ("İçindekiler", "icindekiler"), ("Sözcük dizini", "sozcuk_dizini"),
+            ("İçindekiler", "icindekiler"), ("Sözcük dizini (Fihrist)", "sozcuk_dizini"),
             ("Anahtar kelimeler", "anahtar_kelimeler"), ("Kişisel notlar", "notlar")
         ]:
             st.write(f"**{etiket}:**")
