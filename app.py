@@ -273,7 +273,7 @@ def aktarim_alanlari(kayitlar):
 def json_yedek(kayitlar, zaman=None):
     import json
     return json.dumps({"format_surumu": 1, "tablo": "kitaplar", "kayit_sayisi": len(kayitlar),
-                       "yedek_tarihi": (zaman or yedek_zamani()).isoformat(), "uygulama_surumu": "3.8", "kayitlar": kayitlar},
+                       "yedek_tarihi": (zaman or yedek_zamani()).isoformat(), "uygulama_surumu": "3.8.1", "kayitlar": kayitlar},
                       ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
 
 def csv_aktar(kayitlar):
@@ -327,7 +327,7 @@ def excel_aktar(kayitlar, zaman=None):
     ws.freeze_panes = "C2"
     ws.auto_filter.ref = ws.dimensions
     bilgi = wb.create_sheet("Aktarım bilgileri")
-    for satir in [("Oluşturulma zamanı", (zaman or yedek_zamani()).isoformat()), ("Uygulama sürümü", "3.8"), ("Yayın sayısı", len(kayitlar))]:
+    for satir in [("Oluşturulma zamanı", (zaman or yedek_zamani()).isoformat()), ("Uygulama sürümü", "3.8.1"), ("Yayın sayısı", len(kayitlar))]:
         bilgi.append(satir)
     bilgi.column_dimensions["A"].width = 28
     bilgi.column_dimensions["B"].width = 40
@@ -344,7 +344,7 @@ def yedek_kaydi(dosya_turu, dosya_adi, yayin_sayisi):
         sb.table("yedekleme_gecmisi").insert({
             "kullanici_id": user_id, "dosya_turu": dosya_turu,
             "dosya_adi": dosya_adi, "yayin_sayisi": yayin_sayisi,
-            "uygulama_surumu": "3.8"
+            "uygulama_surumu": "3.8.1"
         }).execute()
         st.session_state.pop("yedek_kayit_hatasi", None)
     except Exception:
@@ -1049,59 +1049,90 @@ def kitap_formu(kitap=None, oneriler=None):
 # ==========================================
 
 
-# APA 7 — salt okunur kaynakça modülü
+# APA 7 — otomatik, salt okunur kaynakça taslakları
 
-def apa_bicim(yazar, yil, baslik, tur, yayinevi='', kaynak='', cilt='', sayi='', sayfa='', baski='', doi='', editor=''):
-    # Parçalar: (metin, italik). Yazar/editör APA biçiminde kullanıcı tarafından doğrulanır.
-    p = []
-    def ek(s, i=False):
-        if s: p.append((s, i))
-    if yazar: ek(yazar.rstrip('.') + '. ' if not yazar.endswith('.') else yazar + ' ')
-    else: ek(baslik, tur == 'Kitap'); ek('. ')
-    ek('(' + (yil or 't.y.') + '). ')
-    if yazar: ek(baslik, tur == 'Kitap'); ek('' if tur == 'Kitap' and baski else '. ')
-    if tur == 'Kitap':
-        if baski: ek(' (' + baski + '). ')
-        if yayinevi: ek(yayinevi + '. ')
-    elif tur == 'Makale':
-        ek(kaynak, True)
-        if cilt: ek(', ' + cilt, True)
-        if sayi: ek('(' + sayi + ')')
-        if sayfa: ek(', ' + sayfa)
-        if kaynak or cilt or sayi or sayfa: ek('. ')
-    elif tur == 'Kitap bölümü':
-        ek('In ' + editor + ' (Ed.), ' if editor else '')
-        ek(kaynak, True)
-        if sayfa: ek(' (pp. ' + sayfa + ')')
+def apa_yazar(ad):
+    ad = temizle(ad)
+    if not ad:
+        return 'Yazar bilgisi eksik'
+    if re.search(r'\b(?:üniversitesi|bakanlığı|kurumu|kuruluşu|derneği|başkanlığı|komisyonu|kurulu|genel müdürlüğü|university|association)\b', ad, re.I) or ad.isupper():
+        return ad
+    if re.fullmatch(r'[^,]+,\s*(?:[^\W\d_]\.\s*)+', ad):
+        return ad
+    adlar = re.split(r'\s*(?:;|,|&|\s+ve\s+|\s+and\s+)\s*', ad)
+    sonuc = []
+    for a in filter(None, adlar):
+        kel = a.split()
+        sonuc.append(kel[-1] + ', ' + ' '.join(k[0].replace('i','İ').upper()+'.' for k in kel[:-1]) if len(kel)>1 else a)
+    if not sonuc: return 'Yazar bilgisi eksik'
+    if len(sonuc)>20:
+        return ', '.join(sonuc[:19]) + ', … ' + sonuc[-1]
+    return ', '.join(sonuc[:-1]) + ', & ' + sonuc[-1] if len(sonuc)>1 else sonuc[0]
+
+
+def apa_baslik(s):
+    # Özel adları bütünüyle küçük harfe dönüştürmek güvenli değildir.
+    s = temizle(s)
+    if not s: return 'Başlık eksik'
+    # Yalnızca sık kullanılan genel sözcüklerde muhafazakâr dönüşüm.
+    genel = {'giriş','öğretimi','eğitimi','araştırma','araştırmaları','becerileri','yaklaşımlar','temelleri','yöntemleri','bilgiler','gelişimi','tarihi','üzerine','ile','ve','için','bir','yeni','genel','özel'}
+    kel = s.split()
+    return ' '.join(k.translate(str.maketrans('İI','iı')).lower() if i and turkce_normalize(k) in genel and not kel[i-1].endswith(':') else k for i,k in enumerate(kel))
+
+
+def apa_otomatik(b):
+    g = lambda k: temizle(b.get(k))
+    t = turkce_normalize(g('yayin_turu'))
+    bas = apa_baslik(g('baslik')); y = apa_yazar(g('yazar')); yil = g('yayin_yili') or 'Yayın yılı eksik'
+    yay = g('yayinevi') or 'Yayınevi eksik'; kaynak = g('kaynak_yayin'); sayfa = g('sayfa_araligi'); cilt = g('cilt'); sayi = g('sayi')
+    baski = g('baski'); doi = g('doi'); p=[]; u=[]
+    def ek(s,i=False):
+        if s: p.append((s,i))
+    def nokta(s): return s if s.endswith(('.', '?', '!')) else s+'.'
+    def kitap_baslik():
+        ek(bas,True)
+        ayr=[]
+        if baski and not re.fullmatch(r'1\s*\.?\s*(?:bs\.?|baskı)?',baski,re.I):
+            ayr.append(baski+' . bs.' if baski.isdigit() else baski)
+        if cilt: ayr.append('Cilt '+cilt)
+        if ayr: ek(' ('+', '.join(ayr).replace(' . bs.','. bs.')+')')
         ek('. ')
-        if yayinevi: ek(yayinevi + '. ')
-    if doi: ek(doi if doi.startswith('https://doi.org/') else 'https://doi.org/' + doi)
-    return p
-
-
-def apa_word(kaynaklar):
-    from docx import Document
-    from docx.shared import Inches, Pt
-    from docx.enum.text import WD_ALIGN_PARAGRAPH
-    from io import BytesIO
-    d = Document()
-    sec = d.sections[0]
-    sec.top_margin = sec.bottom_margin = sec.left_margin = sec.right_margin = Inches(1)
-    normal = d.styles['Normal']
-    normal.font.name = 'Times New Roman'
-    normal.font.size = Pt(12)
-    normal.paragraph_format.line_spacing = 2
-    normal.paragraph_format.space_after = Pt(0)
-    h = d.add_paragraph()
-    h.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    h.add_run('Kaynakça').bold = True
-    for parcalar in kaynaklar:
-        p = d.add_paragraph()
-        p.paragraph_format.left_indent = Inches(.5)
-        p.paragraph_format.first_line_indent = Inches(-.5)
-        for metin, italik in parcalar:
-            p.add_run(metin).italic = italik
-    out = BytesIO(); d.save(out); return out.getvalue()
+    if not t: u.append('Yayın türü eksik; kitap biçimi varsayıldı.')
+    if g('yazar'): u.append('Otomatik yazar ve başlık biçimini, özel adları ve yazar rollerini kontrol edin.')
+    derleme = t in ('derleme','editörlü kitap','bölümlü kitap')
+    if derleme: u.append('Kitabın tamamı esas alındı; kayıtlı kişinin editör/derleyen rolünü doğrulayın.')
+    bildiri = 'bildiri' in t or 'sempozyum' in t or 'kongre' in t
+    if bildiri and not kaynak:
+        u.append('Bildiri kitabı mı, münferit bildiri mi, sunum mu olduğu belirsiz; bildiri kitabı taslağı gösteriliyor.')
+    if derleme or (bildiri and not kaynak and 'sunum' not in t and 'yayımlanmamış' not in t):
+        ek(nokta(y)+' (Editör/derleyen rolü doğrulanmalı). ')
+    else: ek(nokta(y)+' ')
+    ek('('+yil+'). ')
+    if 'makale' in t or t in ('dergi yazısı','gazete yazısı','gazete makalesi','popüler dergi yazısı'):
+        ek(nokta(bas)+' '); ek(kaynak or 'Dergi/gazete adı eksik',True)
+        if t not in ('gazete yazısı','gazete makalesi'):
+            ek(', '+(cilt or 'Cilt bilgisi eksik'),True)
+            if sayi: ek('('+sayi+')')
+        ek(', '+(sayfa or 'Sayfa aralığı/makale numarası eksik')+'. ')
+    elif t in ('kitap bölümü','ansiklopedi maddesi') or (bildiri and kaynak and 'sunum' not in t and 'yayımlanmamış' not in t and turkce_normalize(kaynak)!=turkce_normalize(g('baslik'))):
+        ek(nokta(bas)+' Editör bilgisi eksik (Ed.), '); ek(kaynak or 'Üst yayın adı eksik',True)
+        ek(' (ss. '+(sayfa or 'Sayfa aralığı eksik')+'). '+nokta(yay)+' ')
+        if bildiri: u.append('Bildiri kitabında yayımlanmış bölüm biçimi varsayıldı.')
+    elif 'sunum' in t or 'yayımlanmamış bildiri' in t:
+        ek(bas,True); ek(' [Bildiri sunumu]. '+(kaynak or 'Etkinlik adı eksik')+', '+(g('yayin_yeri') or 'Etkinlik yeri eksik')+'. '); u.append('Etkinliğin gün ve ay bilgisi eksik; yıl alanına ekleyin.')
+    elif 'tez' in t:
+        ek(bas,True); ek(' [Tez türü ve yayımlanma durumu eksik]. '+(yay if g('yayinevi') else 'Üniversite bilgisi eksik')+'. ')
+    elif 'çeviri' in t:
+        ek(bas,True); ek(' (Çevirmen bilgisi eksik, Çev.). '+nokta(yay)+' (Özgün yayın yılı eksik). ')
+    else:
+        kitap_baslik(); ek(nokta(yay)+' ')
+        if t and t not in ('kitap','bölümlü kitap','derleme','editörlü kitap','ansiklopedi','roman','çocuk klasikleri','çocuk kitabı','çizgi roman','biyografik roman','atlas','rapor','kurumsal rapor') and not bildiri:
+            u.append('Bu yayın türü için kitap biçimi geçici olarak kullanıldı; türü doğrulayın.')
+        if t in ('rapor','kurumsal rapor'): u.append('Varsa rapor numarasını ve erişim adresini ekleyin; yazar ve yayınevi aynıysa yayınevini çıkarın.')
+    if doi:
+        d=re.sub(r'^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)','',doi,flags=re.I)
+        ek('https://doi.org/'+d if re.fullmatch(r'10\.\d{4,9}/\S+',d) else 'DOI biçimi doğrulanmalı: '+doi)
+    return p,u
 
 
 with st.sidebar:
@@ -1133,7 +1164,7 @@ with st.sidebar:
             st.rerun()
 
     st.caption(
-        "Akademik Kitaplığım — Sürüm 3.8"
+        "Akademik Kitaplığım — Sürüm 3.8.1"
     )
 
 
@@ -1912,61 +1943,26 @@ elif page == "Dışa Aktarma ve Yedekleme":
     st.caption("UTF-8 BOM, noktalı virgül ayırıcı. Formül güvenliği için bazı metinlerin başına apostrof eklenir. ISBN sütununu metin olarak içe aktarın. Kayıpsız arşiv için JSON kullanın.")
 
 elif page == 'APA 7 Kaynakça':
-    st.subheader('APA 7 Kaynakça oluşturucu')
-    st.caption('Geçici düzenlemeler veritabanına yazılmaz. Çıktıları akademik kullanım öncesinde doğrulayın.')
-    try:
-        kayitlar = kitaplari_getir()
-    except Exception:
-        st.error('Yayınlar okunamadı.'); st.stop()
-    q = st.text_input('Yayın ara', key='apa_ara')
-    bulunan = kitap_filtrele(kayitlar, q, ['baslik','yazar','isbn','excel_sira_no','icindekiler'])
-    sepet = st.session_state.setdefault('apa_sepet', {})
-    sozluk = {b['id']: b for b in bulunan}
-    sec = st.selectbox('Yayın seçin', list(sozluk), index=None, format_func=lambda x: kitap_etiketi(sozluk[x]), key='apa_sec')
-    if sec:
-        b = sozluk[sec]
-        st.text('Kayıtlı yazar: ' + temizle(b.get('yazar')))
-        with st.form('apa_form_' + sec):
-            turler = ['Kitap','Makale','Kitap bölümü']
-            ham = turkce_normalize(b.get('yayin_turu'))
-            tahmin = 'Makale' if ham == 'makale' else 'Kitap bölümü' if ham == 'kitap bölümü' else 'Kitap'
-            tur = st.selectbox('Kaynak türü (doğrulayın)', turler, index=turler.index(tahmin))
-            st.caption('Yazarları APA biçiminde girin: Ünsal, H. veya Yılmaz, A., & Kaya, B. Kurumsal adı açık yazın. Yazar yoksa boş bırakın.')
-            yazar = st.text_input('APA biçiminde yazar', value='')
-            baslik = st.text_input('Başlık (cümle düzeninde)', value=temizle(b.get('baslik')))
-            yil = st.text_input('Yıl (bilinmiyorsa boş)', value=temizle(b.get('yayin_yili')) if b.get('yayin_yili') else '')
-            yayinevi = st.text_input('Yayınevi', value=temizle(b.get('yayinevi')))
-            kaynak = st.text_input('Dergi veya üst kitap adı', value=temizle(b.get('kaynak_yayin')))
-            cilt = st.text_input('Dergi cildi', value=temizle(b.get('cilt')))
-            sayi = st.text_input('Dergi sayısı', value=temizle(b.get('sayi')))
-            sayfa = st.text_input('Sayfa aralığı', value=temizle(b.get('sayfa_araligi')))
-            baski = st.text_input('Baskı (ilk baskıda boş; örn. 2. bs.)', value='')
-            editor = st.text_input('Kitap bölümü editörü (örn. A. Kaya)', value='')
-            doi = st.text_input('DOI', value=temizle(b.get('doi')))
-            atif = st.text_input('Metin içi atıf yazar ifadesi (örn. Ünsal; üç ve üzeri: Yılmaz vd.)')
-            onay = st.checkbox('Yazar, yayın türü ve diğer bilgileri kontrol ettim.')
-            ekle = st.form_submit_button('Kaynakçayı oluştur / listeye ekle')
-        if ekle:
-            if not onay or not baslik.strip(): st.warning('Başlığı ve bibliyografik bilgileri doğrulayın.')
-            elif yil and not re.fullmatch(r'\d{4}', yil): st.warning('Yıl dört basamaklı olmalıdır.')
-            elif doi and not re.fullmatch(r'(?:https://doi\.org/)?10\.\d{4,9}/\S+', doi): st.warning('DOI biçimini kontrol edin.')
-            elif tur == 'Kitap bölümü' and not (editor and kaynak and sayfa and yayinevi): st.warning('Kitap bölümü için editör, üst kitap, sayfa ve yayınevi gerekli.')
-            elif tur == 'Makale' and not kaynak: st.warning('Dergi adı gerekli.')
-            elif tur == 'Kitap' and not yayinevi: st.warning('Yayınevi eksik; önce doğrulayın.')
-            else:
-                sepet[sec] = {'parcalar': apa_bicim(yazar,yil,baslik,tur,yayinevi,kaynak,cilt,sayi,sayfa,baski,doi,editor), 'atif': atif, 'yil': yil or 't.y.'}
-    st.markdown('### Kaynakça listesi')
-    sirali = sorted(sepet.items(), key=lambda kv: turkce_normalize(''.join(t for t,i in kv[1]['parcalar'])))
-    for kimlik, veri in sirali:
-        import html
-        st.markdown(''.join('<i>'+html.escape(t)+'</i>' if i else html.escape(t) for t,i in veri['parcalar']), unsafe_allow_html=True)
-        st.code(''.join(t for t,i in veri['parcalar']).strip(), language=None)
-        if veri['atif']:
-            st.code('('+veri['atif']+', '+veri['yil']+')\n'+veri['atif']+' ('+veri['yil']+')', language=None)
-        if st.button('Listeden çıkar', key='apa_sil_'+kimlik):
-            sepet.pop(kimlik); st.rerun()
-    if sirali:
-        st.download_button('Word kaynakçasını indir', apa_word([v['parcalar'] for _,v in sirali]), 'kaynakca_APA7.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
-        if st.button('Kaynakça listesini temizle'):
-            sepet.clear(); st.rerun()
-    st.caption('Liste oturumla sınırlıdır. Aynı yazar/yıl için a-b ekleri, çeviriler ve editörlü kitaplar bu ilk sürümde otomatik işlenmez.')
+    import html
+    st.subheader('APA 7 Kaynakça')
+    st.caption('Ara, kopyala, yapıştır. Eksik bilgiler taslakta gösterilir. Veritabanı değiştirilmez.')
+    q = st.text_input('Yayın ara', key='apa_otomatik_ara')
+    if not q.strip():
+        st.info('Başlık, yazar, ISBN veya içerik ile arama yapın.')
+    else:
+        try:
+            kayitlar = kitaplari_getir()
+        except Exception:
+            st.error('Yayınlar okunamadı.'); st.stop()
+        bulunan = kitap_filtrele(kayitlar, q, ['baslik','yazar','isbn','excel_sira_no','icindekiler','anahtar_kelimeler','sozcuk_dizini','yayinevi'])
+        st.write(f'{len(bulunan)} yayın bulundu.')
+        if bulunan:
+            sayfa_no = st.selectbox('Sonuç sayfası', range(1,(len(bulunan)-1)//20+2), key='apa_sayfa_'+q)
+            for b in bulunan[(sayfa_no-1)*20:sayfa_no*20]:
+                parcalar, uyarilar = apa_otomatik(b)
+                with st.container(border=True):
+                    st.caption((temizle(b.get('yayin_turu')) or 'Yayın türü belirtilmemiş')+' · Excel: '+temizle(b.get('excel_sira_no')))
+                    st.markdown(''.join('<i>'+html.escape(t)+'</i>' if i else html.escape(t) for t,i in parcalar), unsafe_allow_html=True)
+                    st.code(''.join(t for t,i in parcalar).strip(), language=None)
+                    for uyari in uyarilar: st.caption(uyari)
+            st.caption('Kod kutusundaki kopyalama düz metindir. İtalikleri korumak için üstteki biçimlendirilmiş metni seçerek kopyalayın.')
