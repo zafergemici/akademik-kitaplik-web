@@ -2,6 +2,8 @@ import streamlit as st
 import requests
 import re
 import html
+import time
+from streamlit.components.v1 import html as component_html
 
 from supabase import create_client
 from datetime import datetime, timezone, timedelta
@@ -67,7 +69,34 @@ sb = st.session_state.sb
 # KULLANICI GİRİŞİ
 # ==========================================
 
+OTURUM_SURESI = 15 * 60
+
+
+def oturum_gecerli():
+    son = st.session_state.get("son_etkinlik")
+    return bool(st.session_state.get("logged_in") and son is not None
+                and time.monotonic() - son < OTURUM_SURESI)
+
+
+def oturumu_kapat(mesaj=None):
+    try:
+        sb.auth.sign_out()
+    except Exception:
+        pass
+    finally:
+        st.session_state.clear()
+        if mesaj:
+            st.session_state["oturum_mesaji"] = mesaj
+    st.rerun()
+
+
+if st.session_state.logged_in and not oturum_gecerli():
+    oturumu_kapat("15 dakika işlem yapılmadığı için oturumunuz sona erdi.")
+
 if not st.session_state.logged_in:
+    mesaj = st.session_state.pop("oturum_mesaji", None)
+    if mesaj:
+        st.warning(mesaj)
 
     st.info(
         "Bu katalog kişisel kullanıma özeldir. "
@@ -99,6 +128,7 @@ if not st.session_state.logged_in:
 
             if response.user and response.session:
                 st.session_state.logged_in = True
+                st.session_state.son_etkinlik = time.monotonic()
                 st.rerun()
 
             else:
@@ -108,7 +138,7 @@ if not st.session_state.logged_in:
             st.error(
                 f"Giriş hatası: {type(e).__name__}"
             )
-            st.code(str(e))
+            st.caption("İşlem başarısız oldu. Bilgileri ve bağlantınızı kontrol edin.")
 
     st.stop()
 
@@ -117,28 +147,20 @@ if not st.session_state.logged_in:
 # ==========================================
 
 try:
-
     user_response = sb.auth.get_user()
-
-    if not user_response.user:
-        raise ValueError("Oturum bulunamadı")
-
-    user_id = user_response.user.id
-
 except Exception:
-
-    st.session_state.logged_in = False
-
-    st.warning(
-        "Oturumunuz sona erdi. "
-        "Lütfen yeniden giriş yapın."
-    )
-
-    if st.button("Giriş ekranına dön"):
-        st.session_state.pop("sb", None)
-        st.rerun()
-
+    # Geçici bağlantı hatasında erişimi durdur, oturumu hemen silme.
+    st.error("Oturum doğrulanamadı. Bağlantınızı kontrol edip tekrar deneyin.")
+    st.button("Tekrar dene")
+    if st.button("Yeniden giriş yap"):
+        oturumu_kapat()
     st.stop()
+
+if not user_response.user:
+    oturumu_kapat("Oturum doğrulanamadı. Lütfen yeniden giriş yapın.")
+
+user_id = user_response.user.id
+st.session_state.son_etkinlik = time.monotonic()
 
 # ==========================================
 # GENEL YARDIMCI FONKSİYONLAR
@@ -299,7 +321,7 @@ def aktarim_alanlari(kayitlar):
 def json_yedek(kayitlar, zaman=None):
     import json
     return json.dumps({"format_surumu": 1, "tablo": "kitaplar", "kayit_sayisi": len(kayitlar),
-                       "yedek_tarihi": (zaman or yedek_zamani()).isoformat(), "uygulama_surumu": "3.9.1", "kayitlar": kayitlar},
+                       "yedek_tarihi": (zaman or yedek_zamani()).isoformat(), "uygulama_surumu": "3.9.2", "kayitlar": kayitlar},
                       ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
 
 def csv_aktar(kayitlar):
@@ -353,7 +375,7 @@ def excel_aktar(kayitlar, zaman=None):
     ws.freeze_panes = "C2"
     ws.auto_filter.ref = ws.dimensions
     bilgi = wb.create_sheet("Aktarım bilgileri")
-    for satir in [("Oluşturulma zamanı", (zaman or yedek_zamani()).isoformat()), ("Uygulama sürümü", "3.9.1"), ("Yayın sayısı", len(kayitlar))]:
+    for satir in [("Oluşturulma zamanı", (zaman or yedek_zamani()).isoformat()), ("Uygulama sürümü", "3.9.2"), ("Yayın sayısı", len(kayitlar))]:
         bilgi.append(satir)
     bilgi.column_dimensions["A"].width = 28
     bilgi.column_dimensions["B"].width = 40
@@ -366,11 +388,13 @@ def yedek_zamani():
 
 
 def yedek_kaydi(dosya_turu, dosya_adi, yayin_sayisi):
+    if not oturum_gecerli():
+        return
     try:
         sb.table("yedekleme_gecmisi").insert({
             "kullanici_id": user_id, "dosya_turu": dosya_turu,
             "dosya_adi": dosya_adi, "yayin_sayisi": yayin_sayisi,
-            "uygulama_surumu": "3.9.1"
+            "uygulama_surumu": "3.9.2"
         }).execute()
         st.session_state.pop("yedek_kayit_hatasi", None)
     except Exception:
@@ -382,7 +406,7 @@ def excel_indirme(kayitlar, anahtar, ad, zaman=None, tam_yedek=False):
     try:
         veri = excel_aktar(kayitlar, zaman)
     except Exception as e:
-        st.warning("Excel dosyası hazırlanamadı: " + str(e))
+        st.error("Excel dosyası hazırlanamadı: " + str(e))
         return
     dosya = ad + ".xlsx"
     if not tam_yedek:
@@ -872,7 +896,7 @@ def kitap_formu(kitap=None, oneriler=None):
 
     if not baslik.strip():
 
-        st.warning(
+        st.error(
             "Yayın başlığı boş bırakılamaz."
         )
 
@@ -897,7 +921,7 @@ def kitap_formu(kitap=None, oneriler=None):
 
         if not isbn_gecerli_mi(isbn):
 
-            st.warning(
+            st.error(
                 "ISBN numarası geçersiz. "
                 "Numarayı kontrol edin veya "
                 "ISBN alanını boş bırakın."
@@ -922,7 +946,7 @@ def kitap_formu(kitap=None, oneriler=None):
 
         if eslesmeler and not isbn_onay:
 
-            st.warning(
+            st.error(
                 "Bu ISBN ile kitaplığınızda "
                 "başka yayın kaydı bulunuyor."
             )
@@ -1067,7 +1091,7 @@ def kitap_formu(kitap=None, oneriler=None):
             "Kayıt işlemi tamamlanamadı."
         )
 
-        st.code(str(e))
+        st.caption("İşlem başarısız oldu. Bilgileri ve bağlantınızı kontrol edin.")
 
 
 # ==========================================
@@ -1162,37 +1186,38 @@ def apa_otomatik(b):
 
 
 with st.sidebar:
-
     st.success("Oturum açık")
-
-    page = st.radio(
-        "Menü",
-        [
-            "Kitap ara",
-            "Kitap ekle",
-            "Kitap düzenle",
-            "Kitap sil",
-            "İstatistikler",
-            "Dışa Aktarma ve Yedekleme",
-            "APA 7 Kaynakça"
-        ]
-    )
-
+    st.caption("15 dakika hareketsizlikte oturum sona erer.")
+    st.markdown("**Menü**")
+    sayfalar = ["Kitap ara", "Kitap ekle", "Kitap düzenle", "Kitap sil",
+                "İstatistikler", "Dışa Aktarma ve Yedekleme", "APA 7 Kaynakça"]
+    if st.session_state.get("aktif_sayfa") not in sayfalar:
+        st.session_state.aktif_sayfa = sayfalar[0]
+    def sayfa_sec(ad):
+        st.session_state.aktif_sayfa = ad
+        st.session_state.mobil_menu_kapat = True
+    for ad in sayfalar:
+        st.button(ad, key="menu_" + ad, use_container_width=True,
+                  type="primary" if st.session_state.aktif_sayfa == ad else "secondary",
+                  on_click=sayfa_sec, args=(ad,))
     st.divider()
+    if st.button("Çıkış yap", use_container_width=True):
+        oturumu_kapat()
+    st.caption("Akademik Kitaplığım — Sürüm 3.9.2")
 
-    if st.button("Çıkış yap"):
-
-        try:
-            sb.auth.sign_out()
-
-        finally:
-            st.session_state.clear()
-            st.rerun()
-
-    st.caption(
-        "Akademik Kitaplığım — Sürüm 3.9.1"
-    )
-
+page = st.session_state.aktif_sayfa
+if st.session_state.pop("mobil_menu_kapat", False):
+    # En iyi çaba: Streamlit DOM değişirse manuel kapatma kullanılabilir.
+    component_html("""<script>
+    try {
+      const w = window.parent;
+      if (w.matchMedia('(max-width: 768px)').matches) {
+        const d = w.document;
+        const b = d.querySelector('[data-testid="stSidebarCollapseButton"] button, button[data-testid="stSidebarCollapseButton"], [data-testid="stSidebar"] button[aria-label="Close sidebar"]');
+        if (b && b.getClientRects().length) b.click();
+      }
+    } catch (_) {}
+    </script>""", height=0, width=0)
 
 # ==========================================
 # KİTAP ARAMA
@@ -1204,7 +1229,7 @@ if page == "Kitap ara":
         tum_kitaplar = kitaplari_getir()
     except Exception as e:
         st.error("Kitaplar okunamadı.")
-        st.code(str(e))
+        st.caption("İşlem başarısız oldu. Bilgileri ve bağlantınızı kontrol edin.")
         st.stop()
 
     st.caption(f"Kitaplığınızdaki toplam yayın: {len(tum_kitaplar)}")
@@ -1367,9 +1392,7 @@ elif page == "Kitap ekle":
 
     if "kayit_mesaji" in st.session_state:
 
-        st.success(
-            st.session_state.pop("kayit_mesaji")
-        )
+        st.toast(st.session_state.pop("kayit_mesaji"), icon="✅")
 
     st.markdown("### ISBN ile otomatik künye")
 
@@ -1400,7 +1423,7 @@ elif page == "Kitap ekle":
             temiz_isbn
         ):
 
-            st.warning(
+            st.error(
                 "Geçerli bir ISBN-10 veya "
                 "ISBN-13 numarası girin."
             )
@@ -1548,7 +1571,7 @@ elif page == "Kitap ekle":
 
             if eslesmeler:
 
-                st.warning(
+                st.error(
                     "Bu ISBN kitaplığınızda "
                     "zaten bulunuyor."
                 )
@@ -1579,7 +1602,7 @@ elif page == "Kitap ekle":
 elif page == "Kitap düzenle":
 
     if "edit_mesaji" in st.session_state:
-        st.success(st.session_state.pop("edit_mesaji"))
+        st.toast(st.session_state.pop("edit_mesaji"), icon="✅")
 
     st.subheader(
         "Mevcut yayını düzenle"
@@ -1605,7 +1628,7 @@ elif page == "Kitap düzenle":
     except Exception as e:
 
         st.error("Kitaplar okunamadı.")
-        st.code(str(e))
+        st.caption("İşlem başarısız oldu. Bilgileri ve bağlantınızı kontrol edin.")
         st.stop()
 
     kitaplar = kitap_filtrele(
@@ -1715,7 +1738,7 @@ elif page == "Kitap sil":
 
     mesaj = st.session_state.pop("silme_mesaji", None)
     if mesaj:
-        st.success(mesaj)
+        st.toast(mesaj, icon="✅")
 
     st.warning(
         "Silme işlemi kalıcıdır. Okunup koleksiyondan çıkarılan "
@@ -1949,7 +1972,7 @@ elif page == "Dışa Aktarma ve Yedekleme":
             with st.expander("Son 10 yedekleme işlemi"):
                 st.dataframe([{"Tarih (Türkiye)": datetime.fromisoformat(g["yedekleme_tarihi"].replace("Z", "+00:00")).astimezone(timezone(timedelta(hours=3))).strftime("%d.%m.%Y %H:%M:%S"), "Biçim": g["dosya_turu"], "Yayın": g["yayin_sayisi"], "Dosya": g["dosya_adi"]} for g in gecmis], hide_index=True)
         else:
-            st.info("Henüz kayıtlı yedekleme işlemi yok.")
+            st.warning("Henüz kayıtlı yedekleme işlemi yok.")
     except Exception:
         st.warning("Yedekleme geçmişi okunamadı. Dosya indirme işlemleri kullanılabilir.")
     st.caption("Geçmiş, tam koleksiyon için indirme isteğini kaydeder; cihazınıza kaydın tamamlandığını doğrulamaz.")
@@ -1986,5 +2009,5 @@ elif page == 'APA 7 Kaynakça':
                     st.caption((temizle(b.get('yayin_turu')) or 'Yayın türü belirtilmemiş')+' · Excel: '+temizle(b.get('excel_sira_no')))
                     st.markdown(''.join('<i>'+html.escape(t)+'</i>' if i else html.escape(t) for t,i in parcalar), unsafe_allow_html=True)
                     st.code(''.join(t for t,i in parcalar).strip(), language=None)
-                    for uyari in uyarilar: st.caption(uyari)
+                    if uyarilar: st.warning("\n\n".join(uyarilar))
             st.caption('Kod kutusundaki kopyalama düz metindir. İtalikleri korumak için üstteki biçimlendirilmiş metni seçerek kopyalayın.')
