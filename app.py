@@ -1,6 +1,7 @@
 import streamlit as st
 import requests
 import re
+import html
 
 from supabase import create_client
 from datetime import datetime, timezone, timedelta
@@ -14,6 +15,31 @@ st.set_page_config(
     page_icon="📚",
     layout="wide"
 )
+
+# Mobil görünüm: Streamlit menüsü ve araç çubuğu korunur.
+st.markdown("""
+<style>
+@media (max-width: 768px) {
+  [data-testid="stMainBlockContainer"], [data-testid="stAppViewBlockContainer"] {
+    padding-top: 3.5rem;
+    padding-left: 1rem;
+    padding-right: 1rem;
+    padding-bottom: 2rem;
+  }
+  [data-testid="stMain"] h1 {font-size: 1.75rem; line-height: 1.25; padding-bottom: .25rem;}
+  [data-testid="stMain"] [data-testid="stVerticalBlock"] {gap: .65rem;}
+  [data-testid="stExpander"] summary {padding: .55rem .7rem;}
+  [data-testid="stExpander"] summary p {overflow-wrap: anywhere; line-height: 1.4;}
+  .kitap-kunye {line-height: 1.45; font-size: .95rem;}
+  .kitap-kunye div {margin-bottom: .2rem;}
+}
+.kitap-kunye {overflow-wrap: anywhere;}
+.kitap-metin {white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem;
+  overflow-y: auto; padding: .75rem; border: 1px solid currentColor;
+  border-radius: .5rem; color: inherit; line-height: 1.5;}
+.kitap-metin:focus-visible {outline: 2px solid currentColor; outline-offset: 2px;}
+</style>
+""", unsafe_allow_html=True)
 
 st.title("📚 Akademik Kitaplığım")
 
@@ -273,7 +299,7 @@ def aktarim_alanlari(kayitlar):
 def json_yedek(kayitlar, zaman=None):
     import json
     return json.dumps({"format_surumu": 1, "tablo": "kitaplar", "kayit_sayisi": len(kayitlar),
-                       "yedek_tarihi": (zaman or yedek_zamani()).isoformat(), "uygulama_surumu": "3.8.1", "kayitlar": kayitlar},
+                       "yedek_tarihi": (zaman or yedek_zamani()).isoformat(), "uygulama_surumu": "3.9.1", "kayitlar": kayitlar},
                       ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
 
 def csv_aktar(kayitlar):
@@ -327,7 +353,7 @@ def excel_aktar(kayitlar, zaman=None):
     ws.freeze_panes = "C2"
     ws.auto_filter.ref = ws.dimensions
     bilgi = wb.create_sheet("Aktarım bilgileri")
-    for satir in [("Oluşturulma zamanı", (zaman or yedek_zamani()).isoformat()), ("Uygulama sürümü", "3.8.1"), ("Yayın sayısı", len(kayitlar))]:
+    for satir in [("Oluşturulma zamanı", (zaman or yedek_zamani()).isoformat()), ("Uygulama sürümü", "3.9.1"), ("Yayın sayısı", len(kayitlar))]:
         bilgi.append(satir)
     bilgi.column_dimensions["A"].width = 28
     bilgi.column_dimensions["B"].width = 40
@@ -344,7 +370,7 @@ def yedek_kaydi(dosya_turu, dosya_adi, yayin_sayisi):
         sb.table("yedekleme_gecmisi").insert({
             "kullanici_id": user_id, "dosya_turu": dosya_turu,
             "dosya_adi": dosya_adi, "yayin_sayisi": yayin_sayisi,
-            "uygulama_surumu": "3.8.1"
+            "uygulama_surumu": "3.9.1"
         }).execute()
         st.session_state.pop("yedek_kayit_hatasi", None)
     except Exception:
@@ -1164,7 +1190,7 @@ with st.sidebar:
             st.rerun()
 
     st.caption(
-        "Akademik Kitaplığım — Sürüm 3.8.1"
+        "Akademik Kitaplığım — Sürüm 3.9.1"
     )
 
 
@@ -1308,13 +1334,12 @@ if page == "Kitap ara":
                 "Sayfa aralığı": "sayfa_araligi"
             }
 
-            for etiket, alan in alanlar.items():
-
-                if b.get(alan):
-
-                    st.write(
-                        f"**{etiket}:** {b[alan]}"
-                    )
+            kunye = [
+                f"<div><strong>{html.escape(etiket)}:</strong> {html.escape(temizle(b[alan]))}</div>"
+                for etiket, alan in alanlar.items() if b.get(alan)
+            ]
+            if kunye:
+                st.markdown('<div class="kitap-kunye">' + ''.join(kunye) + '</div>', unsafe_allow_html=True)
 
             for etiket, alan in [
                 ("İçindekiler", "icindekiler"),
@@ -1322,15 +1347,13 @@ if page == "Kitap ara":
                 ("Anahtar kelimeler", "anahtar_kelimeler"),
                 ("Kişisel notlar", "notlar")
             ]:
-
                 if b.get(alan):
-
-                    st.text_area(
-                        etiket,
-                        value=temizle(b[alan]),
-                        height=160,
-                        disabled=True,
-                        key=f"{alan}_{b['id']}"
+                    st.markdown(
+                        f'<div><strong>{html.escape(etiket)}</strong></div>'
+                        f'<div class="kitap-metin" tabindex="0" role="region" '
+                        f'aria-label="{html.escape(etiket, quote=True)}">'
+                        f'{html.escape(temizle(b[alan]))}</div>',
+                        unsafe_allow_html=True
                     )
 
 
@@ -1943,7 +1966,6 @@ elif page == "Dışa Aktarma ve Yedekleme":
     st.caption("UTF-8 BOM, noktalı virgül ayırıcı. Formül güvenliği için bazı metinlerin başına apostrof eklenir. ISBN sütununu metin olarak içe aktarın. Kayıpsız arşiv için JSON kullanın.")
 
 elif page == 'APA 7 Kaynakça':
-    import html
     st.subheader('APA 7 Kaynakça')
     st.caption('Ara, kopyala, yapıştır. Eksik bilgiler taslakta gösterilir. Veritabanı değiştirilmez.')
     q = st.text_input('Yayın ara', key='apa_otomatik_ara')
