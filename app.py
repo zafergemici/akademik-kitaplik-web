@@ -94,7 +94,7 @@ if st.session_state.logged_in and not oturum_gecerli():
     oturumu_kapat("15 dakika işlem yapılmadığı için oturumunuz sona erdi.")
 
 if not st.session_state.logged_in:
-    mesaj = st.session_state.pop("oturum_mesaji", None)
+    mesaj = st.session_state.get("oturum_mesaji")
     if mesaj:
         st.warning(mesaj)
 
@@ -127,6 +127,7 @@ if not st.session_state.logged_in:
             })
 
             if response.user and response.session:
+                st.session_state.pop("oturum_mesaji", None)
                 st.session_state.logged_in = True
                 st.session_state.son_etkinlik = time.monotonic()
                 st.rerun()
@@ -321,7 +322,7 @@ def aktarim_alanlari(kayitlar):
 def json_yedek(kayitlar, zaman=None):
     import json
     return json.dumps({"format_surumu": 1, "tablo": "kitaplar", "kayit_sayisi": len(kayitlar),
-                       "yedek_tarihi": (zaman or yedek_zamani()).isoformat(), "uygulama_surumu": "3.9.3", "kayitlar": kayitlar},
+                       "yedek_tarihi": (zaman or yedek_zamani()).isoformat(), "uygulama_surumu": "3.9.4", "kayitlar": kayitlar},
                       ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
 
 def csv_aktar(kayitlar):
@@ -375,7 +376,7 @@ def excel_aktar(kayitlar, zaman=None):
     ws.freeze_panes = "C2"
     ws.auto_filter.ref = ws.dimensions
     bilgi = wb.create_sheet("Aktarım bilgileri")
-    for satir in [("Oluşturulma zamanı", (zaman or yedek_zamani()).isoformat()), ("Uygulama sürümü", "3.9.3"), ("Yayın sayısı", len(kayitlar))]:
+    for satir in [("Oluşturulma zamanı", (zaman or yedek_zamani()).isoformat()), ("Uygulama sürümü", "3.9.4"), ("Yayın sayısı", len(kayitlar))]:
         bilgi.append(satir)
     bilgi.column_dimensions["A"].width = 28
     bilgi.column_dimensions["B"].width = 40
@@ -394,7 +395,7 @@ def yedek_kaydi(dosya_turu, dosya_adi, yayin_sayisi):
         sb.table("yedekleme_gecmisi").insert({
             "kullanici_id": user_id, "dosya_turu": dosya_turu,
             "dosya_adi": dosya_adi, "yayin_sayisi": yayin_sayisi,
-            "uygulama_surumu": "3.9.3"
+            "uygulama_surumu": "3.9.4"
         }).execute()
         st.session_state.pop("yedek_kayit_hatasi", None)
     except Exception:
@@ -766,6 +767,21 @@ def kitap_formu(kitap=None, oneriler=None):
             key=f"{form_key}_{alan}"
         )
 
+    # Mevcut kategorileri yalnızca kullanıcının kendi kayıtlarından al.
+    try:
+        turler = {temizle(b.get("yayin_turu")) for b in kitaplari_getir()}
+    except Exception:
+        st.error("Yayın türleri okunamadı. Lütfen tekrar deneyin.")
+        return
+    turler.discard("")
+    mevcut_tur = temizle(form_verisi.get("yayin_turu"))
+    if mevcut_tur:
+        turler.add(mevcut_tur)
+    turler.add("Kitap")
+    tur_listesi = sorted(turler, key=turkce_normalize)
+    # None boş değeri temsil eder; gerçek kategori adlarıyla çakışmaz.
+    tur_secenekleri = [None] + tur_listesi
+
     with st.form(form_key):
 
         baslik = metin_alani(
@@ -783,9 +799,16 @@ def kitap_formu(kitap=None, oneriler=None):
             "isbn"
         )
 
-        yayin_turu = metin_alani(
-            "Yayın türü",
-            "yayin_turu"
+        secilen_tur = st.selectbox(
+            "Yayın türü", tur_secenekleri,
+            index=tur_secenekleri.index(mevcut_tur or None),
+            format_func=lambda t: t if t is not None else "Belirtilmemiş",
+            key=f"{form_key}_yayin_turu_secim"
+        )
+        yeni_tur = st.text_input(
+            "Yeni yayın türü (isteğe bağlı)",
+            help="Listede bulunmayan bir tür eklemek için doldurun. Bu alan doluysa seçilen tür yerine kullanılır.",
+            key=f"{form_key}_yeni_yayin_turu"
         )
 
         yayinevi = metin_alani(
@@ -901,6 +924,17 @@ def kitap_formu(kitap=None, oneriler=None):
         )
 
         return
+
+    yayin_turu = secilen_tur
+    if yeni_tur.strip():
+        aday = " ".join(yeni_tur.split())
+        def tur_anahtari(t):
+            return turkce_normalize(" ".join(t.split()))
+        eslesen = [t for t in tur_listesi if tur_anahtari(t) == tur_anahtari(aday)]
+        if len(eslesen) > 1 and aday not in eslesen:
+            st.warning("Bu türün birden fazla yazımı mevcut. Yeni tür alanını temizleyip listeden seçim yapın.")
+            return
+        yayin_turu = aday if aday in eslesen or not eslesen else eslesen[0]
 
     isbn = isbn_temizle(isbn)
 
@@ -1204,7 +1238,7 @@ with st.sidebar:
     st.divider()
     if st.button("Çıkış yap", use_container_width=True):
         oturumu_kapat()
-    st.caption("Akademik Kitaplığım — Sürüm 3.9.3")
+    st.caption("Akademik Kitaplığım — Sürüm 3.9.4")
 
 page = st.session_state.aktif_sayfa
 mobil_secim = st.session_state.pop("mobil_menu_kapat", None)
