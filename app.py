@@ -321,7 +321,7 @@ def aktarim_alanlari(kayitlar):
 def json_yedek(kayitlar, zaman=None):
     import json
     return json.dumps({"format_surumu": 1, "tablo": "kitaplar", "kayit_sayisi": len(kayitlar),
-                       "yedek_tarihi": (zaman or yedek_zamani()).isoformat(), "uygulama_surumu": "3.9.2", "kayitlar": kayitlar},
+                       "yedek_tarihi": (zaman or yedek_zamani()).isoformat(), "uygulama_surumu": "3.9.3", "kayitlar": kayitlar},
                       ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
 
 def csv_aktar(kayitlar):
@@ -375,7 +375,7 @@ def excel_aktar(kayitlar, zaman=None):
     ws.freeze_panes = "C2"
     ws.auto_filter.ref = ws.dimensions
     bilgi = wb.create_sheet("Aktarım bilgileri")
-    for satir in [("Oluşturulma zamanı", (zaman or yedek_zamani()).isoformat()), ("Uygulama sürümü", "3.9.2"), ("Yayın sayısı", len(kayitlar))]:
+    for satir in [("Oluşturulma zamanı", (zaman or yedek_zamani()).isoformat()), ("Uygulama sürümü", "3.9.3"), ("Yayın sayısı", len(kayitlar))]:
         bilgi.append(satir)
     bilgi.column_dimensions["A"].width = 28
     bilgi.column_dimensions["B"].width = 40
@@ -394,7 +394,7 @@ def yedek_kaydi(dosya_turu, dosya_adi, yayin_sayisi):
         sb.table("yedekleme_gecmisi").insert({
             "kullanici_id": user_id, "dosya_turu": dosya_turu,
             "dosya_adi": dosya_adi, "yayin_sayisi": yayin_sayisi,
-            "uygulama_surumu": "3.9.2"
+            "uygulama_surumu": "3.9.3"
         }).execute()
         st.session_state.pop("yedek_kayit_hatasi", None)
     except Exception:
@@ -1195,7 +1195,8 @@ with st.sidebar:
         st.session_state.aktif_sayfa = sayfalar[0]
     def sayfa_sec(ad):
         st.session_state.aktif_sayfa = ad
-        st.session_state.mobil_menu_kapat = True
+        st.session_state.mobil_menu_kapat = st.session_state.get("mobil_menu_secim_no", 0) + 1
+        st.session_state.mobil_menu_secim_no = st.session_state.mobil_menu_kapat
     for ad in sayfalar:
         st.button(ad, key="menu_" + ad, use_container_width=True,
                   type="primary" if st.session_state.aktif_sayfa == ad else "secondary",
@@ -1203,12 +1204,13 @@ with st.sidebar:
     st.divider()
     if st.button("Çıkış yap", use_container_width=True):
         oturumu_kapat()
-    st.caption("Akademik Kitaplığım — Sürüm 3.9.2")
+    st.caption("Akademik Kitaplığım — Sürüm 3.9.3")
 
 page = st.session_state.aktif_sayfa
-if st.session_state.pop("mobil_menu_kapat", False):
+mobil_secim = st.session_state.pop("mobil_menu_kapat", None)
+if mobil_secim is not None:
     # En iyi çaba: Streamlit DOM değişirse manuel kapatma kullanılabilir.
-    component_html("""<script>
+    component_html("<!-- menu-selection: " + str(mobil_secim) + " -->" + """<script>
     try {
       const w = window.parent;
       if (w.matchMedia('(max-width: 768px)').matches) {
